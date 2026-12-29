@@ -1,7 +1,7 @@
 'use strict'
 // Real PDF.js text layers. Alternate columns by row on page one, group
 // each column on page two, interleave prose and graphics on page three
-// and copy a sentence containing 1-bit image masks on page four.
+// and copy and translate a sentence containing 1-bit image masks on page four.
 const { _electron }=require('playwright-core')
 const { Library }=require('../src/core/library.cjs')
 const assert=require('node:assert/strict')
@@ -145,7 +145,7 @@ async function checkGesture(){
   assert.equal(await frame.locator('.selection-preview').count(),3)
   await checkMenu()
   await frame.locator('#selection-actions [data-action="translate"]').click()
-  assert.equal(await p.locator('#trText').inputValue(),captured.text)
+  assert.equal(await p.locator('#trText').inputValue(),captured.text.replaceAll('\n',' '))
   await p.keyboard.press('Escape')
   await p.locator('#modal').waitFor({state:'hidden'})
   await frame.evaluate(()=>window.getSelection().removeAllRanges())
@@ -209,33 +209,39 @@ async function checkClipboard(chosen,raw,expected){
   })
   assert.deepEqual(result,{toolbar:expected,keyboard:expected,handled:true,chinese:'采样频率与信号模型。',original:raw})
 }
-async function checkMaskClipboard(){
+async function openMaskPage(){
   await frame.evaluate(()=>window.renderPage(4))
   await frame.waitForFunction(()=>typeof window.CiteoraMathMasks?.read==='function' &&
     !!document.querySelector('.page-shell[data-page="4"]')?._citeoraTextModel?.mathReady)
   await frame.evaluate(()=>document.querySelector('.page-shell[data-page="4"]')._citeoraTextModel.mathReady)
-  await checkClipboard(await select(4,'Here',0,'ter.',4),
-    'Here is a parame-\nter.','Here $X=1$ is a parameter.')
-  // Check the full path from a focused iframe through the reader adapter
-  // and IPC. Stub only the final write in this isolated app process.
+}
+async function checkCopyButton(button,expected){
+  // Exercise the reader adapter and IPC. Stub only the final clipboard
+  // write in this isolated app process, including for rendered formulas.
   await app.evaluate(({clipboard})=>{
     globalThis.testCopies=[]
     globalThis.originalCopy=clipboard.writeText
     clipboard.writeText=text=>{globalThis.testCopies.push(text)}
   })
   try{
-    await select(4,'Here',0,'ter.',4)
-    await frame.locator('#selection-actions [data-action="copy"]').click()
+    await button.click()
     for(let i=0;i<40&&!await app.evaluate(()=>globalThis.testCopies.length);i++)await p.waitForTimeout(50)
-    assert.deepEqual(await app.evaluate(()=>globalThis.testCopies),['Here $X=1$ is a parameter.'])
+    assert.deepEqual(await app.evaluate(()=>globalThis.testCopies),[expected])
   }finally{
     await app.evaluate(({clipboard})=>{
       clipboard.writeText=globalThis.originalCopy
       delete globalThis.originalCopy
       delete globalThis.testCopies
     })
-    await frame.evaluate(()=>getSelection().removeAllRanges())
   }
+}
+async function checkMaskClipboard(){
+  await openMaskPage()
+  await checkClipboard(await select(4,'Here',0,'ter.',4),
+    'Here is a parame-\nter.','Here $X=1$ is a parameter.')
+  await select(4,'Here',0,'ter.',4)
+  await checkCopyButton(frame.locator('#selection-actions [data-action="copy"]'),'Here $X=1$ is a parameter.')
+  await frame.evaluate(()=>getSelection().removeAllRanges())
   // A clipped start on the other side of the image must omit the equation.
   await checkClipboard(await select(4,'is a parame-',0,'ter.',4),
     'is a parame-\nter.','is a parameter.')
@@ -304,17 +310,24 @@ async function checkDisplayEquations(){
   await frame.waitForFunction(()=>JSON.parse(window.exportAnnotations()).length===4)
   return capture
 }
+const setAuto=enabled=>p.evaluate(pdfAuto=>window.citeora.call('translationSave',{
+  provider:'mtranserver',endpoint:'http://localhost:8989/translate',
+  source:'en',target:'zh-CN',pdfAuto,pdfDelay:300,pdfMin:3,pdfWords:false
+}),enabled)
 async function checkAuto(){
   await app.evaluate(()=>{
     globalThis.testRequests=[]
     globalThis.fetch=async (url,config)=>{
       if(String(url)!=='http://localhost:8989/translate')throw Error('Unexpected network access')
-      globalThis.testRequests.push(JSON.parse(config.body).text)
-      return Response.json({result:'译文示例'})
+      const text=JSON.parse(config.body).text
+      globalThis.testRequests.push(text)
+      // Retain the formula placeholder without depending on its spelling.
+      const result=text.startsWith('Here ')?
+        text.replace(/^Here\s*/,'这里').replace(/\s*is a parameter\.$/,'是参数。'):'译文示例'
+      return Response.json({result})
     }
   })
-  await p.evaluate(()=>window.citeora.call('translationSave',{provider:'mtranserver',endpoint:'http://localhost:8989/translate',
-    source:'en',target:'zh-CN',pdfAuto:true,pdfDelay:300,pdfMin:3,pdfWords:false}))
+  await setAuto(true)
   await select(1,'Left 1',7,'Left 1',13)
   await p.waitForTimeout(460)
   assert.deepEqual(await app.evaluate(()=>globalThis.testRequests),[])
@@ -322,9 +335,50 @@ async function checkAuto(){
   await frame.locator('#selection-actions').waitFor({state:'visible'})
   const chosen=await select(1,'Left 1',7,'Left 3',13)
   await p.locator('.cr-result',{hasText:'译文示例'}).waitFor()
-  assert.deepEqual(await app.evaluate(()=>globalThis.testRequests),[chosen.text])
+  assert.deepEqual(await app.evaluate(()=>globalThis.testRequests),[chosen.text.replaceAll('\n',' ')])
   await p.locator('[data-command=hideTranslation]').click()
   await p.locator('.cr-translation').waitFor({state:'hidden'})
+}
+async function checkMaskTranslation(){
+  const source='Here $X=1$ is a parameter.',translated='这里$X=1$是参数。'
+  async function checkRendered(container){
+    const math=p.locator(container+' .katex .katex-html')
+    await math.waitFor({state:'visible'})
+    assert.equal((await math.textContent()).replace(/\s/g,''),'X=1')
+  }
+  async function clearSelection(){
+    await frame.evaluate(()=>window.getSelection().removeAllRanges())
+    await frame.locator('#selection-actions').waitFor({state:'hidden'})
+  }
+  await clearSelection()
+  await frame.evaluate(()=>window.setViewMode('continuous'))
+  await openMaskPage()
+  await app.evaluate(()=>{globalThis.testRequests=[]})
+  await select(4,'Here',0,'ter.',4)
+  await checkRendered('.cr-result')
+  await checkCopyButton(p.locator('[data-command=copyTranslation]'),translated)
+  await p.locator('[data-command=hideTranslation]').click()
+  await setAuto(false)
+  for(const button of [frame.locator('#selection-actions [data-action=translate]'),p.locator('[data-command=translate]')]){
+    await clearSelection()
+    await select(4,'Here',0,'ter.',4)
+    await checkMenu()
+    await button.click()
+    await checkRendered('#trSourcePreview')
+    assert.equal(await p.locator('#trText').inputValue(),source)
+    await p.locator('#modal [type=submit]').click()
+    await checkRendered('#trResultPreview')
+    assert.equal(await p.locator('#trResult').inputValue(),translated)
+    await checkCopyButton(p.locator('#trCopy'),translated)
+    await p.keyboard.press('Escape')
+    await p.locator('#modal').waitFor({state:'hidden'})
+  }
+  const requests=await app.evaluate(()=>globalThis.testRequests)
+  assert.equal(requests.length,3)
+  for(const text of requests){
+    assert.match(text,/^Here .+ is a parameter\.$/)
+    assert.doesNotMatch(text,/\$|X\s*=\s*1/)
+  }
 }
 async function run(){
   const lib=new Library(root)
@@ -402,7 +456,8 @@ async function run(){
   assert.deepEqual(cross.positions.map(c=>c.pageIndex),[0,1])
   assert.equal(cross.text,'column\nArticle')
   await checkAuto()
+  await checkMaskTranslation()
   assert.deepEqual(errors,[])
-  console.log('PASS two-column selection, margin drags, clipboard text and mask LaTeX, inline and display equations, drag preview, toolbar clearance, reverse drag, explicit column crossing, zoom, saved annotations, reload, manual and automatic translation')
+  console.log('PASS two-column selection, margin drags, clipboard text and mask LaTeX, inline and display equations, drag preview, toolbar clearance, reverse drag, explicit column crossing, zoom, saved annotations, reload, manual and automatic translation with rendered math and LaTeX copy')
 }
 run().catch(e=>{console.error(e);process.exitCode=1}).finally(async()=>{await app?.close()})

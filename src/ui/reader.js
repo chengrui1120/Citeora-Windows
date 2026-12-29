@@ -1,5 +1,6 @@
 import { call, errorText } from './common.js';
 import { translateDialog, providerName } from './translate.js';
+import { renderTranslation } from './translation-preview.js';
 
 const words = new Intl.Segmenter(undefined, {granularity:'word'});
 function isSingleWord(text) {
@@ -106,7 +107,7 @@ function makeReader(title) {
             ${button('hideTranslation', 'X', '关闭')}
           </div>
         </div>
-        <div class="cr-result" role="status" dir="auto"></div>
+        <div class="cr-result" role="status" dir="auto" translate="no"></div>
       </aside>
       <div class="cr-progress" role="status">正在加载 PDF…</div>
     </div>`;
@@ -129,7 +130,7 @@ export function mountReader(host, item, {load, save, notify, close, openUrl, una
   const color = get('.cr-color'), theme = get('.cr-theme'), progress = get('.cr-progress');
   const search = get('.cr-search'), query = get('[type="search"]'), hits = get('.cr-hits');
   const translation = get('.cr-translation'), result = get('.cr-result');
-  let translationTimer, translationEpoch = 0, lastSelection = -1;
+  let translationTimer, translationEpoch = 0, lastSelection = -1, translationText = '';
   const frame = document.createElement('iframe');
   frame.title = item.title || 'PDF 阅读器';
   frame.src = new URL('./pdfjs/pdf_viewer.html', import.meta.url).href;
@@ -277,7 +278,7 @@ export function mountReader(host, item, {load, save, notify, close, openUrl, una
     if (!ready || stopped) return;
     if (action === 'hideTranslation') return dismissTranslation();
     if (action === 'copyTranslation') {
-      return call('copy', result.textContent).then(() => notify('已复制')).catch(e => notify(errorText(e)));
+      return call('copy', translationText).then(() => notify('已复制')).catch(e => notify(errorText(e)));
     }
     dismissTranslation();
     const s = state();
@@ -328,18 +329,23 @@ export function mountReader(host, item, {load, save, notify, close, openUrl, una
     }
   }
 
-  function translateSelection(selection) {
+  async function translateSelection(selection) {
     dismissTranslation();
-    // Use the same reading order as the painted selection, even for long
-    // quotations that exceed the viewer's 3000-character event payload.
-    const text = selection.truncated ? JSON.parse(viewer.captureCurrentSelection())?.text : selection.text;
-    translateDialog(text || '', 'PDF · 第 ' + selection.page + ' 页').catch(error => notify(errorText(error)));
+    const epoch = translationEpoch;
+    try {
+      const text = selection.text ? await viewer.getTranslationSource(selection.selectionId) : '';
+      if (text === null || stopped || epoch !== translationEpoch || !root.getClientRects().length) return;
+      await translateDialog(text, 'PDF · 第 ' + selection.page + ' 页');
+    } catch (error) {
+      if (epoch === translationEpoch) notify(errorText(error));
+    }
   }
 
   function dismissTranslation() {
     clearTimeout(translationTimer);
     translationEpoch++;
     translation.hidden = true;
+    translationText = '';
     result.textContent = '';
   }
 
@@ -366,9 +372,15 @@ export function mountReader(host, item, {load, save, notify, close, openUrl, una
       cmd('copyTranslation').disabled = true;
       result.textContent = document.documentElement.lang === 'en' ? 'Translating…' : '正在翻译…';
       try {
-        const output = await call('translate', {provider, source, target, text, automatic:true});
+        const original = await viewer.getTranslationSource(selection.selectionId);
+        if (stopped || epoch !== translationEpoch) return;
+        if (!original || document.hidden || !root.getClientRects().length || document.querySelector('dialog[open]')) {
+          return dismissTranslation();
+        }
+        const output = await call('translate', {provider, source, target, text:original, automatic:true});
         if (epoch !== translationEpoch) return;
-        result.textContent = output;
+        translationText = output;
+        renderTranslation(result, output);
         cmd('copyTranslation').disabled = false;
       } catch (error) {
         if (epoch === translationEpoch) result.textContent = errorText(error);

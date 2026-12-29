@@ -885,6 +885,25 @@ window.setTranslationEnabled = function (enabled) {
   quickActions.querySelector('[data-action="translate"]').hidden = !translationEnabled;
   if (!quickActions.hidden) showSelectionActions(captureTextSelection());
 };
+// Resolve the full text only on demand. Selection events and annotation anchors
+// continue to refer to the original PDF text, even while glyphs are loading.
+window.getTranslationSource = async function (id) {
+  var epoch = renderEpoch;
+  function current() {
+    trackTranslationRange(window.getSelection());
+    return translationEnabled && id === translationId && epoch === renderEpoch &&
+      !selectionPointerActive && !translationBlocked();
+  }
+  if (!current()) return null;
+  var captured = translationRange?.captured;
+  if (!captured) return '';
+  var pending = CiteoraMathCopy.pending(captured, pagesHost);
+  if (pending) {
+    await pending;
+    if (!current()) return null;
+  }
+  return CiteoraMathCopy.copy(captured, pagesHost);
+};
 function copyTextSelection(captured, event) {
   var revision = ++copyRevision, epoch = renderEpoch;
   var pending = CiteoraMathCopy.pending(captured, pagesHost);

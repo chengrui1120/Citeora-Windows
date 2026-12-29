@@ -1,5 +1,5 @@
-// Reconstruct just the clipboard string. Keep the PDF character offsets,
-// original quote, selection geometry, translation and annotations untouched.
+// Reconstruct plain text with LaTeX for copying and translation. Keep the PDF
+// character offsets, original quote, selection geometry and annotations intact.
 (function (global) {
   'use strict';
   function prepare(model, page) {

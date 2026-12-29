@@ -16,6 +16,11 @@ const server = http.createServer(async (req,res) => {
   const data = JSON.parse(Buffer.concat(chunks).toString())
   requests.push({path:req.url,data,auth:req.headers.authorization})
   res.setHeader('content-type','application/json')
+  if (data.text?.startsWith('The sampling frequency')) {
+    const result = data.text.replace('The sampling frequency is ', '采样频率为')
+      .replace('. The model is', '。信号模型如下。')
+    return res.end(JSON.stringify({result}))
+  }
   res.end(JSON.stringify(req.url==='/translate' ? {result:'模拟译文'} : {data:'第二个译文'}))
 })
 const field = name => page.locator('#modal [name="'+name+'"]')
@@ -47,6 +52,57 @@ async function launch(){
   await page.locator('[data-nav=all]').waitFor()
   assert.equal((await page.evaluate(()=>window.citeora.call('info'))).root,path.join(profile,'Library'))
   await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].setSize(1024,680))
+}
+
+async function mathPreview(){
+  await choose('provider','mtranserver')
+  const fraction = '$f_{s}=\\frac{1}{T_{s}}$'
+  const display = '$$\\mathbf{X}=\\sum_{\\substack{\\ell=1\\\\\\ell\\neq k}}^{L}\\mathbf{S}_{\\ell}+\\mathbf{N}$$'
+  const input = 'The sampling frequency is '+fraction+'. The model is '+display
+  const expected = '采样频率为'+fraction+'。信号模型如下。 '+display
+  await page.fill('#trText',input)
+  await click('#trEdit')
+  await page.locator('#trSourcePreview .katex-display').waitFor()
+  await click('#modal [type=submit]')
+  await page.locator('#trResultPreview .katex-display').waitFor()
+  assert.equal(await page.inputValue('#trResult'),expected)
+  assert.doesNotMatch(requests.at(-1).data.text,/[$\\]/)
+  for (const id of ['trSourcePreview','trResultPreview']) {
+    const box = page.locator('#'+id)
+    assert.equal(await box.locator('.katex-html').count(),2)
+    assert.equal(await box.locator('.katex-mathml').count(),2)
+    assert.deepEqual(await box.locator('[data-latex]').evaluateAll(nodes=>nodes.map(el=>el.dataset.latex)),[fraction,display])
+  }
+  await page.evaluate(()=>document.fonts.ready)
+  assert.equal(await page.evaluate(()=>[...document.fonts].some(font=>font.family.startsWith('KaTeX') && font.status==='loaded')),true)
+  const copied = await page.locator('#trResultPreview').evaluate(node=>{
+    const sel = getSelection(), range = document.createRange()
+    range.selectNodeContents(node)
+    sel.removeAllRanges()
+    sel.addRange(range)
+    const data = new DataTransfer()
+    node.dispatchEvent(new ClipboardEvent('copy',{clipboardData:data,bubbles:true,cancelable:true}))
+    sel.removeAllRanges()
+    return data.getData('text/plain')
+  })
+  assert.equal(copied,expected)
+  await page.locator('#modal').screenshot({path:path.join(root,'math.png'),scale:'css'})
+  await click('#trShowLatex')
+  assert.ok(await page.locator('#trResult').isVisible())
+  assert.equal(await page.inputValue('#trResult'),expected)
+  await click('#trShowLatex')
+  await click('#trEdit')
+  assert.equal(await page.inputValue('#trText'),input)
+  await page.fill('#trText','$\\invalidExpression$ <b>text</b> $$'+Array(120).fill('a').join('+')+'$$')
+  assert.equal(await page.inputValue('#trResult'),'')
+  await click('#trEdit')
+  assert.equal(await page.locator('#trSourcePreview b').count(),0)
+  assert.match(await page.locator('#trSourcePreview').textContent(),/invalidExpression.*<b>text<\/b>/)
+  assert.ok(await page.locator('.trDisplay').evaluate(el=>el.scrollWidth>el.clientWidth))
+  assert.ok(await page.locator('#modal .dialogBody').evaluate(el=>el.scrollWidth<=el.clientWidth+2))
+  await click('#trClear')
+  assert.equal(await page.inputValue('#trText'),'')
+  assert.ok(await page.locator('#trSourcePreview').isHidden())
 }
 async function run() {
   await launch()
@@ -159,6 +215,10 @@ async function run() {
   assert.equal(after.profiles.mtranserver.hasKey,true)
   assert.equal(after.pdfAuto,false)
   assert.equal(requests.length,3)
+  await settings('translate-input')
+  await mathPreview()
+  assert.equal(requests.length,4)
+  await close()
   assert.deepEqual(errors,[])
   console.log('PASS translation UI, provider profiles, explicit probe, manual alternatives, PDF options and language layouts',root)
 }

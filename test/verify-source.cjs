@@ -7,6 +7,11 @@ const archive=path.resolve(process.argv[2])
 const files=fs.readdirSync('src',{recursive:true,withFileTypes:true})
   .filter(x=>x.isFile()).map(x=>path.join(x.parentPath,x.name))
 files.push('README.md')
+const katex=path.join('node_modules','katex','dist')
+files.push(path.join(katex,'katex.min.js'),path.join(katex,'katex.min.css'))
+for(const file of fs.readdirSync(path.join(katex,'fonts'))){
+  if(file.endsWith('.woff2'))files.push(path.join(katex,'fonts',file))
+}
 assert(fs.readFileSync('build/icon.ico').equals(fs.readFileSync(path.join(path.dirname(archive),'tray.ico'))),'Tray icon mismatch')
 for(const [source,target] of [['LICENSE','LICENSE-Citeora.txt'],['THIRD-PARTY-NOTICES.txt','THIRD-PARTY-NOTICES.txt']]){
   const bundled=path.join(path.dirname(archive),target)

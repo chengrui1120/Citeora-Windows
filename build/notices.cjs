@@ -10,7 +10,12 @@ for(const name of ['LICENSE','standard_fonts/LICENSE_FOXIT','standard_fonts/LICE
   const file='src/ui/pdfjs/'+name
   if(fs.existsSync(file)) lines.push('PDF.js · '+name,fs.readFileSync(file,'utf8'))
 }
-lines.push('KaTeX math recognition fonts',fs.readFileSync('src/ui/pdfjs/math_fonts/LICENSE','utf8'))
+const mathFonts=fs.readdirSync('node_modules/katex/dist/fonts').filter(file=>file.endsWith('.woff2'))
+lines.push('KaTeX '+require('katex/package.json').version+' translation fonts · SIL Open Font License 1.1 (below)',
+  'Copyright (c) 2009-2010, Design Science, Inc. (<www.mathjax.org>)\n'+
+  'Copyright (c) 2014-2018 Khan Academy (<www.khanacademy.org>),\n'+
+  'with Reserved Font Names '+[...new Set(mathFonts.map(file=>file.split('-')[0]))].join(', ')+'.',
+  'KaTeX math recognition fonts',fs.readFileSync('src/ui/pdfjs/math_fonts/LICENSE','utf8'))
 for(const [dir,pkg] of Object.entries(require('../package-lock.json').packages)){
   if(!dir || pkg.dev || !fs.existsSync(dir))continue
   const name=dir.split('node_modules/').at(-1)

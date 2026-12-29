@@ -1,6 +1,6 @@
 {
   "name": "citeora-windows",
-  "version": "2.5.4",
+  "version": "2.5.5",
   "productName": "Citeora",
   "description": "Citeora Windows 学术文献管理器",
   "author": "周成瑞",
@@ -41,6 +41,10 @@
       "README.md",
       "THIRD-PARTY-NOTICES.txt",
       "package.json",
+      "!node_modules/katex/{src,types,contrib,dist/contrib}/**/*",
+      "!node_modules/katex/{cli.js,katex.ts}",
+      "!node_modules/katex/dist/{katex.js,katex.mjs,katex.css,katex-swap*.css}",
+      "!node_modules/katex/dist/fonts/*.{ttf,woff}",
       "!node_modules/lucide/dist/esm/**/*",
       "!node_modules/lucide/dist/cjs/**/*",
       "!node_modules/lucide/dist/umd/lucide.js",
@@ -97,6 +101,7 @@
     "adm-zip": "0.6.1",
     "cheerio": "1.2.0",
     "fast-xml-parser": "5.12.2",
+    "katex": "0.19.4",
     "lucide": "1.96.0"
   },
   "devDependencies": {

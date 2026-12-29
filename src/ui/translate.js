@@ -1,5 +1,6 @@
 import { $, call, modal, icon, select, options, esc, report, notify, errorText } from './common.js'
 import { english } from './language.js'
+import { hasMath, renderTranslation } from './translation-preview.js'
 
 const en = () => document.documentElement.lang === 'en'
 const label = (zh, english) => en() ? english : zh
@@ -347,17 +348,23 @@ export async function translateDialog(text = '', context = '', previous = null) 
     ${languageFields(previous || status)}
     <div>
       <div class="between trLabel">
-        <label for="trText" class="truncate">${esc(context ? '原文 · ' + context : '原文')}</label>
+        <label for="trText" id="trSourceLabel" class="truncate">${esc(context ? '原文 · ' + context : '原文')}</label>
         <div class="flex"><span class="hint" id="trCount"></span>
+        <button type="button" class="link" id="trEdit" hidden>编辑原文</button>
         <button type="button" class="link" id="trClear">清空</button></div>
       </div>
+      <div id="trSourcePreview" class="trPreview" translate="no" dir="auto" tabindex="0" role="region" aria-labelledby="trSourceLabel" hidden></div>
       <textarea id="trText" name="text" rows="5" spellcheck="false" placeholder="输入或粘贴需要翻译的文字" autofocus></textarea>
     </div>
     <div>
       <div class="between trLabel">
-        <label for="trResult">译文</label>
-        <button type="button" class="link" id="trCopy" disabled>${icon('copy')}复制译文</button>
+        <label for="trResult" id="trResultLabel">译文</label>
+        <div class="flex">
+          <button type="button" class="link" id="trShowLatex" hidden>LaTeX</button>
+          <button type="button" class="link" id="trCopy" disabled>${icon('copy')}复制译文</button>
+        </div>
       </div>
+      <div id="trResultPreview" class="trPreview" translate="no" dir="auto" tabindex="0" role="region" aria-labelledby="trResultLabel" hidden></div>
       <textarea id="trResult" rows="5" readonly placeholder="译文将显示在这里"></textarea>
     </div>
     <div id="trDestination" class="hint"></div>`, '翻译', async () => {
@@ -367,14 +374,14 @@ export async function translateDialog(text = '', context = '', previous = null) 
       validateLanguages(source.value, target.value, provider.value)
       if (!usable(status,provider.value)) throw Error('请先在翻译设置中配置此服务。')
       const request = {provider:provider.value, text:original, source:source.value, target:target.value}
-      output.value = ''
+      if (!edit.hidden && !sourceText.hidden) showSource(true)
+      setOutput('')
       output.placeholder = '正在翻译…'
       busy(true)
       try {
         const result = await call('translate', request)
         if (!result) throw Error('没有收到译文，请稍后重试或切换翻译服务。')
-        output.value = result
-        output.scrollTop = 0
+        if (form.isConnected) setOutput(result)
       } finally {
         output.placeholder = '译文将显示在这里'
         busy(false)
@@ -386,30 +393,70 @@ export async function translateDialog(text = '', context = '', previous = null) 
   const updateLanguages = bindLanguages(form)
   const sourceText = $('trText'), output = $('trResult'), copy = $('trCopy'), swap = $('trSwap')
   const settings = $('trSettings'), clear = $('trClear'), count = $('trCount')
+  const edit = $('trEdit'), latex = $('trShowLatex')
+  const sourcePreview = $('trSourcePreview'), resultPreview = $('trResultPreview')
   sourceText.value = text || ''
+  function updateDestination() {
+    const name = nameOf(status,provider.value)
+    $('trDestination').textContent = edit.hidden
+      ? '点击“翻译”才会把原文发送给 ' + name + '。请勿提交不宜外传的内容。'
+      : label('点击“翻译”后，' + name + ' 会收到正文和公式位置编号。已识别的公式保留在本机。',
+        'Clicking Translate sends text and formula markers to ' + name + '. Recognized formulas stay on this device.')
+  }
+  function showSource(render) {
+    const hide = !hasMath(sourceText.value)
+    if (edit.hidden !== hide) {
+      edit.hidden = hide
+      updateDestination()
+    }
+    sourceText.hidden = render && !edit.hidden
+    sourcePreview.hidden = !sourceText.hidden
+    edit.textContent = sourceText.hidden ? '编辑原文' : '预览公式'
+    if (sourceText.hidden) renderTranslation(sourcePreview, sourceText.value)
+    else sourcePreview.replaceChildren()
+  }
+  function showResult(render) {
+    output.hidden = render && !latex.hidden
+    resultPreview.hidden = !output.hidden
+    latex.textContent = output.hidden ? 'LaTeX' : '预览公式'
+  }
+  function setOutput(value) {
+    output.value = value
+    output.scrollTop = 0
+    latex.hidden = !hasMath(value)
+    if (latex.hidden) resultPreview.replaceChildren()
+    else renderTranslation(resultPreview, value)
+    showResult(true)
+  }
+  edit.onclick = () => {
+    showSource(!sourceText.hidden)
+    if (!sourceText.hidden) sourceText.focus()
+  }
+  latex.onclick = () => showResult(!output.hidden)
   function busy(on) {
-    for (const el of [provider, source, target, sourceText, settings, clear]) el.disabled = on
+    for (const el of [provider, source, target, sourceText, settings, clear, edit]) el.disabled = on
     swap.disabled = on || source.value === 'auto' || !supported(provider.value,source.value)
     copy.disabled = on || !output.value
   }
   const reset = () => {
-    output.value = ''
+    setOutput('')
     const n = lengthOf(sourceText.value)
     count.textContent = n.toLocaleString('en-US') + ' / 20,000'
     count.classList.toggle('error', n > limit)
     $('formError').textContent = ''
     busy(false)
   }
-  source.onchange = target.onchange = sourceText.oninput = reset
+  source.onchange = target.onchange = reset
+  sourceText.oninput = () => { showSource(false); reset() }
   swap.onclick = () => {
     const previous = source.value
     source.value = target.value
     target.value = previous
-    if (output.value) sourceText.value = output.value
+    if (output.value) { sourceText.value = output.value; showSource(true) }
     updateLanguages(provider.value,true)
     reset()
   }
-  clear.onclick = () => { sourceText.value = ''; reset(); sourceText.focus() }
+  clear.onclick = () => { sourceText.value = ''; showSource(false); reset(); sourceText.focus() }
   copy.onclick = async () => {
     try {
       await call('copy', output.value)
@@ -423,9 +470,10 @@ export async function translateDialog(text = '', context = '', previous = null) 
   }
   provider.onchange = () => {
     updateLanguages(provider.value)
-    $('trDestination').textContent = '点击“翻译”才会把原文发送给 ' + nameOf(status,provider.value) + '。请勿提交不宜外传的内容。'
+    updateDestination()
     reset()
   }
   provider.onchange()
-  if (previous?.output) { output.value = previous.output; busy(false) }
+  showSource(true)
+  if (previous?.output) { setOutput(previous.output); busy(false) }
 }

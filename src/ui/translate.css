@@ -15,11 +15,24 @@
 .trForm .trLanguages button { height: 36px; color: var(--accent); }
 .trForm .trLabel { margin-bottom: 4px; }
 .trForm textarea { display: block; resize: vertical; }
-.trForm #trResult { background: var(--side); }
+.trForm #trResult, .trForm #trResultPreview { background: var(--side); }
+.trPreview {
+  background: var(--panel); border: 1px solid var(--line); border-radius: 7px;
+  padding: 9px 12px; font-size: 14px; line-height: 1.8; user-select: text;
+  white-space: pre-wrap; overflow-wrap: anywhere; overflow: auto;
+  height: clamp(124px, 18vh, 210px); min-height: 80px; resize: vertical;
+}
+.trPreview:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.trMath { white-space: normal; overflow-wrap: normal; }
+.trMath:not(.trDisplay) { margin-inline: .1em; }
+.trMath .katex { font-size: 1.13em; }
+.trDisplay { display: block; overflow-x: auto; }
+.trDisplay .katex-display { width: max-content; min-width: 100%; margin: .55em 0; }
 .trForm #trMemory, .trForm #trServiceInfo { margin-top: -7px; }
 .trForm .error:empty { display: none; }
 @media (max-height: 760px) {
   .trForm .dialogBody { gap: 10px; padding-block: 12px; }
   .trForm :is(.dialogTitle,footer) { padding-block: 10px; }
   .trForm textarea { height: 15vh; }
+  .trPreview { height: 18vh; }
 }
