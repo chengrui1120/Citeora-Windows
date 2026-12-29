@@ -1,0 +1,19 @@
+'use strict'
+const fs=require('node:fs')
+const path=require('node:path')
+const asar=require('@electron/asar')
+const assert=require('node:assert/strict')
+const archive=path.resolve(process.argv[2])
+const files=fs.readdirSync('src',{recursive:true,withFileTypes:true})
+  .filter(x=>x.isFile()).map(x=>path.join(x.parentPath,x.name))
+files.push('README.md')
+for(const [source,target] of [['LICENSE','LICENSE-Citeora.txt'],['THIRD-PARTY-NOTICES.txt','THIRD-PARTY-NOTICES.txt']]){
+  const bundled=path.join(path.dirname(archive),target)
+  assert(fs.readFileSync(source).equals(fs.readFileSync(bundled)),'Unexpected bundled document: '+target)
+}
+for(const name of files){
+  const local=fs.readFileSync(name)
+  assert(asar.extractFile(archive,path.normalize(name)).equals(local),'Packaged file out of date: '+name)
+}
+assert.equal(JSON.parse(asar.extractFile(archive,'package.json')).version,require('../package.json').version)
+console.log('Matched '+files.length+' source and resource files to disk.')

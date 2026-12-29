@@ -1,0 +1,4363 @@
+pdfjsLib.GlobalWorkerOptions.workerSrc = 'pdf.worker.min.js';
+
+var transferBytes = null;
+var transferOffset = 0;
+var transferChunkIndex = 0;
+var statusHost = document.getElementById('status');
+var viewerMessages = {
+  released: 'PDF released',
+  invalidSize: 'Invalid PDF file size',
+  transferring: 'Transferring local PDF…',
+  notStarted: 'PDF transfer has not started',
+  wrongOrder: 'PDF chunks arrived out of order',
+  overflow: 'PDF data exceeded the expected size',
+  parsing: 'Parsing local PDF…',
+  incomplete: 'PDF transfer was incomplete',
+  loadFailed: 'PDF load failed: ',
+  outline: 'Outline',
+  thumbnails: 'Thumbnails',
+  outlineLoading: 'Loading outline…',
+  outlineEmpty: 'This document has no outline',
+  follow: 'Follow',
+  marks: 'Marks', empty: 'No annotations yet', copy: 'Copy', translate: 'Translate',
+  note: 'Note', text: 'Text', textHighlight: 'Highlight', underline: 'Underline', strikeout: '删除线',
+  area: 'Area', ink: 'Ink', filter: 'All types', colors: 'All colors', page: 'Page',
+  close: 'Close'
+};
+window.setViewerMessages = function (messages) {
+  if (messages && typeof messages === 'object') {
+    Object.keys(viewerMessages).forEach(function (key) {
+      if (typeof messages[key] === 'string') viewerMessages[key] = messages[key];
+    });
+  }
+  return 'configured';
+};
+var viewportHost = document.getElementById('viewport');
+var pagesHost = document.getElementById('pages');
+var documentHandle = null;
+var documentLoadingTask = null;
+var transferGeneration = 0;
+var firstDraw = null;
+var priorityEpoch = -1;
+var currentPage = 1;
+var zoomScale = 1;
+var viewMode = 'continuous';
+var fitMode = 'width';
+var annotations = [];
+var annotationRevision = 0;
+var annotationSession = 0;
+
+// Hand edits to ArkTS while the viewer is still alive. The native side
+// coalesces writes. Layout migration alone is not a user edit.
+function markAnnotationsChanged() {
+  historyBaseline = null;
+  annotationRevision++;
+  if (sidebarMode === 'marks') refreshMarkList();
+  if (!annotationSession) return;
+  try {
+    if (!window.CiteoraAnnotations && !originalLegacySnapshot) return;
+    // Polling can persist this revision before page geometry is ready.
+    // Keep the edited snapshot for the same closing comparison as the bridge.
+    var snapshot = window.exportAnnotations(true);
+    if (originalLegacySnapshot) lastLegacyExport = snapshot;
+    if (window.CiteoraAnnotations) window.CiteoraAnnotations.changed(annotationSession, annotationRevision, snapshot);
+  } catch (error) {
+    // getViewerState and the closing snapshot still carry this revision.
+  }
+}
+var undoStack = [];
+var redoStack = [];
+var selectedAnnotationId = '';
+var annotationTool = 'select';
+var inkPenOnly = false;
+var inkWidth = 5;
+var inkOpacity = 1;
+var quickActions = document.getElementById('selection-actions');
+var copyRequest = '';
+var translateRequest = '';
+var fingerPan = null;
+var activeInkPen = null;
+var annotationColor = '#ffd400';
+var annotationText = '文字批注';
+var renderEpoch = 0;
+var resizeTimer = 0;
+var scrollTimer = 0;
+var documentRenderTimer = 0;
+var pageObserver = null;
+var mountedPages = new Set();
+var prunePagesFrame = 0;
+var prefetchObserver = null;
+var prefetchTimer = 0;
+var interaction = null;
+var pinchGesture = null;
+var pinchTargetScale = 1;
+var pendingZoomAnchor = null;
+var pinchTransitionOverlay = null;
+var pinchTransitionTimer = 0;
+var pendingTextSelection = null;
+var pendingAnnotationMode = null;
+var readerTheme = null;
+var isDarkTheme = false;
+var _clickedAnnotation = null;
+var _clickedPdfLink = null;
+var selectionPointerActive = false;
+var selectionPointerId;
+var annotationContextMenu = document.getElementById('annotation-context-menu');
+var annotationMenuTitle = document.getElementById('annotation-menu-title');
+var annotationMenuColors = document.getElementById('annotation-menu-colors');
+var annotationMenuOptions = document.getElementById('annotation-menu-options');
+var annotationMenuDelete = document.getElementById('annotation-menu-delete');
+var contextMenuAnnotationId = '';
+var noteEditor = document.getElementById('note-editor');
+var noteEditorSwatch = document.getElementById('note-editor-swatch');
+var noteEditorPage = document.getElementById('note-editor-page');
+var noteEditorText = document.getElementById('note-editor-text');
+var noteEditorClose = document.getElementById('note-editor-close');
+var activeNoteId = '';
+var noteEditorOriginalText = '';
+var noteEditorHistorySnapshot = '';
+var noteEditorIsNew = false;
+var editingAnnotationId = '';
+var editingTextOriginal = '';
+var editingTextHistorySnapshot = '';
+var editingTextIsNew = false;
+var selectionPreviewFrame = 0;
+var selectionFinishTimer = 0;
+var selectionPreviewLayers = [];
+var annotationPalette = [
+  '#ffd400', '#ff6666', '#5fb236', '#2ea8e5',
+  '#a28ae5', '#e56eee', '#f19837', '#aaaaaa'
+];
+var searchState = {
+  query: '',
+  matches: [],
+  currentMatch: -1,
+  active: false,
+  generation: 0,
+  searching: false,
+  scannedPages: 0,
+  totalPages: 0,
+  truncated: false,
+  matchIndex: Object.create(null)
+};
+var MAX_SEARCH_MATCHES = 20000;
+
+/* Reader sidebar (outline + page thumbnails). State is owned here; the
+   native toolbar toggles it via window.setSidebarVisible and mirrors the
+   open/closed flag through getViewerState polling. */
+var readerSidebar = document.getElementById('reader-sidebar');
+var sidebarTabOutline = document.getElementById('sidebar-tab-outline');
+var sidebarTabThumbs = document.getElementById('sidebar-tab-thumbs');
+var sidebarTabMarks = document.getElementById('sidebar-tab-marks');
+var markList = document.getElementById('mark-list');
+var markFilters = document.getElementById('mark-filters');
+var markKind = document.getElementById('mark-kind');
+var markColor = document.getElementById('mark-color');
+var sidebarCloseButton = document.getElementById('reader-sidebar-close');
+var outlineTree = document.getElementById('outline-tree');
+var thumbGrid = document.getElementById('thumb-grid');
+var sidebarMode = '';
+var sidebarGeneration = -1;
+var outlineEntries = [];
+var outlineRows = [];
+var outlineLoading = false;
+var thumbEntries = [];
+var thumbObserver = null;
+var sidebarCurrentPage = 0;
+/* Sidebar follows the reading position until the user scrolls the panel
+   themselves (pointer/wheel/touch), which pauses auto-scroll briefly. */
+var sidebarFollowEnabled = true;
+var sidebarFollowPausedUntil = 0;
+/* Stylus palm rejection: while a pen contact is active (or within a short
+   grace period after lifting it), finger contacts must not draw strokes
+   or trigger the two-finger pinch zoom. */
+var penActivityUntil = 0;
+
+function penRecentlyActive() {
+  return activeInkPen !== null || Date.now() < penActivityUntil;
+}
+
+function markPenActivity() {
+  penActivityUntil = Date.now() + 1200;
+}
+
+var penEraser = null;
+
+function eraseInkAtPoint(page, clientX, clientY) {
+  var hitResult = window.findAnnotationAtPoint(page, clientX, clientY);
+  if (!hitResult || hitResult === 'null') return false;
+  try {
+    var hit = JSON.parse(hitResult);
+    var item = annotationById(hit.annotationId);
+    if (!item || item.type !== 'ink') return false;
+    return window.deleteAnnotationById(item.id) === 'ok';
+  } catch (error) {
+    return false;
+  }
+}
+// Only pen contact refreshes the window — hover with buttons === 0 must
+// not block pinch-zoom performed with fingers while holding the pen.
+document.addEventListener('pointerdown', function (event) {
+  if (event.pointerType === 'pen') markPenActivity();
+}, true);
+document.addEventListener('pointermove', function (event) {
+  if (event.pointerType === 'pen' && event.buttons !== 0) markPenActivity();
+}, true);
+
+/* ---------- Floating page indicator ---------- */
+
+var pageIndicator = document.getElementById('page-indicator');
+var pageIndicatorTimer = 0;
+
+function showPageIndicator() {
+  if (!documentHandle) return;
+  pageIndicator.textContent = currentPage + ' / ' + documentHandle.numPages;
+  pageIndicator.style.opacity = '1';
+  clearTimeout(pageIndicatorTimer);
+  pageIndicatorTimer = setTimeout(function () {
+    pageIndicatorTimer = 0;
+    pageIndicator.style.opacity = '0';
+  }, 1000);
+}
+
+/* ---------- Edge tap zones for touch paging ---------- */
+
+var edgeZonePrev = document.getElementById('page-edge-prev');
+var edgeZoneNext = document.getElementById('page-edge-next');
+
+function updateEdgeZones() {
+  var showZones = documentHandle !== null && annotationTool === 'select';
+  edgeZonePrev.hidden = !showZones;
+  edgeZoneNext.hidden = !showZones;
+}
+
+edgeZonePrev.addEventListener('click', function (event) {
+  event.preventDefault();
+  window.renderPage(currentPage - 1);
+});
+edgeZoneNext.addEventListener('click', function (event) {
+  event.preventDefault();
+  window.renderPage(currentPage + 1);
+});
+
+/* Double tap toggles between fit-width and a zoomed-in view anchored at
+   the tap point (word-selection double clicks on the text layer are
+   excluded so text selection still works). */
+viewportHost.addEventListener('dblclick', function (event) {
+  if (!documentHandle || interaction) return;
+  if (event.target && event.target.closest &&
+      event.target.closest('.text-layer, .annotation-layer, .pdf-annotation-layer, button, #reader-sidebar, #annotation-context-menu, #note-editor')) {
+    return;
+  }
+  var shell = pageShellAtPoint(event.clientX, event.clientY);
+  var shellRect = shell ? shell.getBoundingClientRect() : null;
+  pendingZoomAnchor = {
+    page: shell ? Number(shell.dataset.page) : currentPage,
+    xRatio: shellRect && shellRect.width > 0 ?
+      clamp((event.clientX - shellRect.left) / shellRect.width, 0, 1) : 0.5,
+    yRatio: shellRect && shellRect.height > 0 ?
+      clamp((event.clientY - shellRect.top) / shellRect.height, 0, 1) : 0.5,
+    clientX: event.clientX,
+    clientY: event.clientY
+  };
+  if (fitMode === 'width') {
+    window.setZoom(2.2);
+  } else {
+    window.fitWidth();
+  }
+});
+
+/* ArkWeb reports CSS pixels in the document coordinate space while native
+   ArkUI chrome is density-independent.  Scale only transient reader HUDs;
+   PDF geometry remains untouched and therefore still follows document zoom. */
+// HUD scale is viewport-aware: the 2.25x floor is tuned for wide 2-in-1
+// screens; on a phone-width viewport it would balloon every overlay, so
+// narrow layouts use a mild density-based scale instead. Recomputed on
+// resize/orientation change.
+function computeReaderScales() {
+  var dpr = Number(window.devicePixelRatio) || 1;
+  var narrow = window.innerWidth < 600;
+  var ui = narrow ? clamp(dpr * 0.5, 1, 1.5) : clamp(Math.max(2.25, dpr), 1, 2.5);
+  var menu = clamp(dpr * 0.6, 0.6, 1.6);
+  document.documentElement.style.setProperty('--reader-ui-scale', String(ui));
+  document.documentElement.style.setProperty('--reader-menu-scale', String(menu));
+  statusHost.style.fontSize = Math.round(15 * ui) + 'px';
+}
+computeReaderScales();
+window.addEventListener('resize', function () {
+  computeReaderScales();
+});
+
+function calculateAnnotationArea(item) {
+  if (!item) return Number.POSITIVE_INFINITY;
+  if (Array.isArray(item.positions)) {
+    return item.positions.reduce(function (area, position) {
+      return area + CiteoraPdfSelection.positionArea(position);
+    }, 0);
+  }
+  if (item.position) return CiteoraPdfSelection.positionArea(item.position);
+  if (!Array.isArray(item.rects)) return Number.POSITIVE_INFINITY;
+  return item.rects.reduce(function (area, rect) {
+    return area + Math.abs((Number(rect.w) || 0) * (Number(rect.h) || 0));
+  }, 0);
+}
+
+// Initialize dark mode detection
+(function () {
+  var mql = window.matchMedia('(prefers-color-scheme: dark)');
+  isDarkTheme = mql.matches;
+  if (mql.addEventListener) {
+    mql.addEventListener('change', function (e) {
+      isDarkTheme = e.matches;
+      renderAllAnnotations();
+    });
+  }
+})();
+
+function clamp(value, min, max) {
+  return Math.max(min, Math.min(max, value));
+}
+
+function touchDistance(touches) {
+  var deltaX = touches[0].clientX - touches[1].clientX;
+  var deltaY = touches[0].clientY - touches[1].clientY;
+  return Math.sqrt(deltaX * deltaX + deltaY * deltaY);
+}
+
+function touchCenter(touches) {
+  return {
+    x: (touches[0].clientX + touches[1].clientX) / 2,
+    y: (touches[0].clientY + touches[1].clientY) / 2
+  };
+}
+
+function pageShellAtPoint(clientX, clientY) {
+  var node = document.elementFromPoint(clientX, clientY);
+  while (node && node !== pagesHost) {
+    if (node.classList && node.classList.contains('page-shell')) return node;
+    node = node.parentElement;
+  }
+  return pagesHost.querySelector('[data-page="' + currentPage + '"]');
+}
+
+function cancelAnnotationInteractionForPinch() {
+  if (pagesHost._finishAreaDrag) pagesHost._finishAreaDrag();
+  resetTranslationRange();
+  if (interaction && interaction.previewNode && interaction.previewNode.parentNode) {
+    interaction.previewNode.parentNode.removeChild(interaction.previewNode);
+  }
+  interaction = null;
+  clearSelectionPreviews();
+  var selection = window.getSelection();
+  if (selection) selection.removeAllRanges();
+}
+
+function beginPinch(event) {
+  if (!documentHandle || event.touches.length !== 2) return;
+  if (penRecentlyActive()) return;
+  fingerPan = null;
+  var distance = touchDistance(event.touches);
+  if (distance < 1) return;
+  var center = touchCenter(event.touches);
+  var shell = pageShellAtPoint(center.x, center.y);
+  var shellRect = shell ? shell.getBoundingClientRect() : null;
+  cancelAnnotationInteractionForPinch();
+  hideSelectionColorMenu();
+  fitMode = 'custom';
+  pinchTargetScale = zoomScale;
+  pinchGesture = {
+    startDistance: distance,
+    startScale: zoomScale,
+    page: shell ? Number(shell.dataset.page) : currentPage,
+    xRatio: shellRect && shellRect.width > 0 ? clamp((center.x - shellRect.left) / shellRect.width, 0, 1) : 0.5,
+    yRatio: shellRect && shellRect.height > 0 ? clamp((center.y - shellRect.top) / shellRect.height, 0, 1) : 0.5,
+    clientX: center.x,
+    clientY: center.y
+  };
+  var pagesRect = pagesHost.getBoundingClientRect();
+  pagesHost.style.transformOrigin = (center.x - pagesRect.left) + 'px ' +
+    (center.y - pagesRect.top) + 'px';
+  pagesHost.style.willChange = 'transform';
+  if (event.cancelable) event.preventDefault();
+}
+
+function updatePinch(event) {
+  if (!pinchGesture || event.touches.length !== 2) return;
+  var distance = touchDistance(event.touches);
+  var center = touchCenter(event.touches);
+  var scaleFactor = distance / pinchGesture.startDistance;
+  pinchTargetScale = clamp(pinchGesture.startScale * scaleFactor, 0.25, 4);
+  var previewFactor = pinchTargetScale / pinchGesture.startScale;
+  pinchGesture.clientX = center.x;
+  pinchGesture.clientY = center.y;
+  pagesHost.style.transform = 'scale(' + previewFactor + ')';
+  if (event.cancelable) event.preventDefault();
+}
+
+function removePinchTransitionOverlay() {
+  clearTimeout(pinchTransitionTimer);
+  pinchTransitionTimer = 0;
+  if (pinchTransitionOverlay && pinchTransitionOverlay.parentNode) {
+    pinchTransitionOverlay.parentNode.removeChild(pinchTransitionOverlay);
+  }
+  pinchTransitionOverlay = null;
+}
+
+function capturePinchTransitionOverlay() {
+  removePinchTransitionOverlay();
+  var hostRect = viewportHost.getBoundingClientRect();
+  if (hostRect.width < 1 || hostRect.height < 1) return;
+  var pixelRatio = Math.min(2, window.devicePixelRatio || 1);
+  var overlay = document.createElement('canvas');
+  overlay.width = Math.max(1, Math.floor(hostRect.width * pixelRatio));
+  overlay.height = Math.max(1, Math.floor(hostRect.height * pixelRatio));
+  overlay.style.position = 'fixed';
+  overlay.style.left = hostRect.left + 'px';
+  overlay.style.top = hostRect.top + 'px';
+  overlay.style.width = hostRect.width + 'px';
+  overlay.style.height = hostRect.height + 'px';
+  overlay.style.zIndex = '15';
+  overlay.style.pointerEvents = 'none';
+  var context = overlay.getContext('2d');
+  if (!context) return;
+  context.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
+  context.fillStyle = window.getComputedStyle(document.body).backgroundColor || '#e7e8ea';
+  context.fillRect(0, 0, hostRect.width, hostRect.height);
+  var canvases = pagesHost.querySelectorAll('.page-shell canvas');
+  for (var canvasIndex = 0; canvasIndex < canvases.length; canvasIndex++) {
+    var sourceCanvas = canvases[canvasIndex];
+    var canvasRect = sourceCanvas.getBoundingClientRect();
+    if (sourceCanvas.width <= 1 || sourceCanvas.height <= 1 ||
+        canvasRect.right <= hostRect.left || canvasRect.left >= hostRect.right ||
+        canvasRect.bottom <= hostRect.top || canvasRect.top >= hostRect.bottom) {
+      continue;
+    }
+    context.drawImage(sourceCanvas, canvasRect.left - hostRect.left,
+      canvasRect.top - hostRect.top, canvasRect.width, canvasRect.height);
+  }
+  document.body.appendChild(overlay);
+  pinchTransitionOverlay = overlay;
+  pinchTransitionTimer = setTimeout(removePinchTransitionOverlay, 1500);
+}
+
+function finishPinch(event) {
+  if (!pinchGesture || event.touches.length >= 2) return;
+  var completedGesture = pinchGesture;
+  pinchGesture = null;
+  capturePinchTransitionOverlay();
+  pagesHost.style.transform = '';
+  pagesHost.style.transformOrigin = '';
+  pagesHost.style.willChange = '';
+  if (Math.abs(pinchTargetScale - zoomScale) < 0.01) {
+    statusHost.style.display = 'none';
+    pendingZoomAnchor = null;
+    removePinchTransitionOverlay();
+    return;
+  }
+  pendingZoomAnchor = {
+    page: completedGesture.page,
+    xRatio: completedGesture.xRatio,
+    yRatio: completedGesture.yRatio,
+    clientX: completedGesture.clientX,
+    clientY: completedGesture.clientY
+  };
+  currentPage = completedGesture.page;
+  zoomScale = pinchTargetScale;
+  fitMode = 'custom';
+  scheduleDocumentRender(0);
+  if (event.cancelable) event.preventDefault();
+}
+
+function restoreZoomAnchor(target, anchor) {
+  if (!target || !anchor) return;
+  var targetRect = target.getBoundingClientRect();
+  var pointX = targetRect.left + targetRect.width * anchor.xRatio;
+  var pointY = targetRect.top + targetRect.height * anchor.yRatio;
+  viewportHost.scrollLeft += pointX - anchor.clientX;
+  viewportHost.scrollTop += pointY - anchor.clientY;
+}
+
+function pageTextModel(shell) {
+  return shell ? shell._citeoraTextModel || null : null;
+}
+
+function colorWithAlpha(color, alpha) {
+  var value = String(color || '#ffd400').replace('#', '');
+  if (value.length === 3) value = value.split('').map(function (part) { return part + part; }).join('');
+  if (!/^[0-9a-f]{6}$/i.test(value)) value = 'ffd400';
+  return 'rgba(' + parseInt(value.slice(0, 2), 16) + ',' +
+    parseInt(value.slice(2, 4), 16) + ',' + parseInt(value.slice(4, 6), 16) + ',' + alpha + ')';
+}
+
+function snapshotAnnotations() {
+  return JSON.stringify(annotations);
+}
+
+function notifyReaderEvent(kind) {
+  try {
+    if (annotationSession && window.CiteoraAnnotations && window.CiteoraAnnotations.readerEvent) {
+      window.CiteoraAnnotations.readerEvent(annotationSession, kind);
+    }
+  } catch (_) {
+    // The next periodic poll can still collect the event on older WebViews.
+  }
+}
+
+// Only reuse a serialized display snapshot for the *next undo record*.
+// Bridge exports and the closing handoff always read the live objects.
+var historyBaseline = null;
+function beforeAnnotationEdit() {
+  var prior = historyBaseline;
+  historyBaseline = null;
+  return prior && prior.items === annotations && prior.count === annotations.length ?
+    prior.json : snapshotAnnotations();
+}
+
+// History and document changes replace the objects captured by menu handlers.
+var annotationSelectionEpoch = 0;
+function advanceAnnotationSelectionEpoch() {
+  annotationSelectionEpoch++;
+  try {
+    if (annotationSession && window.CiteoraAnnotations) {
+      window.CiteoraAnnotations.selectionCleared(annotationSession, annotationSelectionEpoch);
+    }
+  } catch (error) {
+    // The command guard also rejects old menus when the bridge is detached.
+  }
+}
+
+function clearAnnotationSelection() {
+  selectedAnnotationId = '';
+  _clickedAnnotation = null;
+  if (contextMenuAnnotationId !== '') hideAnnotationContextMenu();
+  advanceAnnotationSelectionEpoch();
+}
+
+function rememberHistory() { pushHistorySnapshot(beforeAnnotationEdit()); }
+
+// Each entry is a full JSON snapshot. Several pages of handwriting can make
+// even a short undo stack large, so also budget in UTF-16 code units.
+function appendUndo(stack, snapshot) {
+  stack.push(snapshot);
+  var units = 0;
+  for (var i = stack.length - 1; i >= 0; i--) {
+    units += stack[i].length;
+    if (stack.length - i > 60 || (units > 8 * 1024 * 1024 && i < stack.length - 1)) {
+      stack.splice(0, i + 1);
+      break;
+    }
+  }
+}
+
+function pushHistorySnapshot(snapshot) {
+  if (!snapshot) return;
+  appendUndo(undoStack, snapshot);
+  redoStack.length = 0;
+}
+
+function nextAnnotationId() {
+  return 'ann_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 8);
+}
+
+function annotationForPage(pageNumber) {
+  return annotationIndex().pages.get(Number(pageNumber)) || [];
+}
+
+function annotationById(annotationId) {
+  return annotationIndex().ids.get(annotationId) || null;
+}
+
+function annotationPages(item) {
+  if (Array.isArray(item.positions)) {
+    return new Set(item.positions.map(function (position) { return Number(position.pageIndex) + 1; }));
+  }
+  return [item.position ? Number(item.position.pageIndex) + 1 : Number(item.page)];
+}
+
+// Creation appends. Deletion, document replacement and history replace
+// the array. In-place style, text and geometry edits do not change pages.
+var indexedAnnotations = null;
+function annotationIndex() {
+  var index = indexedAnnotations;
+  if (!index || index.items !== annotations || index.count > annotations.length) {
+    index = indexedAnnotations = { items: annotations, count: 0, ids: new Map(), pages: new Map() };
+  }
+  while (index.count < annotations.length) {
+    var item = annotations[index.count++];
+    index.ids.set(item.id, item);
+    annotationPages(item).forEach(function (page) {
+      if (!index.pages.has(page)) index.pages.set(page, []);
+      index.pages.get(page).push(item);
+    });
+  }
+  return index;
+}
+
+// Normalize historical RGB integers for display only. Loading a
+// document must not rewrite its saved values or change undo history.
+function annotationCssColor(item, fallback) {
+  var color = item.color;
+  if (Number.isInteger(color) && color >= 0 && color <= 0xffffff) {
+    return '#' + color.toString(16).padStart(6, '0');
+  }
+  return typeof color === 'string' && color ? color : (fallback || '#ffd400');
+}
+
+function publishReaderEditor() {
+  try {
+    if (annotationSession && window.CiteoraAnnotations) {
+      window.CiteoraAnnotations.editorChanged(annotationSession, activeNoteId !== '' || editingAnnotationId !== '');
+    }
+  } catch (_) { /* The native layer may already be detached. */ }
+}
+
+function closeNoteEditor(saveChanges) {
+  if (activeNoteId === '') {
+    noteEditor.hidden = true;
+    return;
+  }
+  var item = annotationById(activeNoteId);
+  var nextText = noteEditorText.value;
+  if (saveChanges && item && noteEditorIsNew && !nextText.trim()) {
+    annotations = annotations.filter(function (entry) { return entry.id !== item.id; });
+    if (undoStack[undoStack.length - 1] === snapshotAnnotations()) undoStack.pop();
+    markAnnotationsChanged();
+    renderAllAnnotations(item);
+  } else if (saveChanges && item && nextText !== noteEditorOriginalText) {
+    if (!noteEditorIsNew) pushHistorySnapshot(noteEditorHistorySnapshot);
+    item.text = nextText;
+    markAnnotationsChanged();
+  }
+  activeNoteId = '';
+  noteEditorOriginalText = '';
+  noteEditorHistorySnapshot = '';
+  noteEditorIsNew = false;
+  noteEditor.hidden = true;
+  publishReaderEditor();
+}
+
+function placeNoteEditor(targetNode) {
+  if (!targetNode) return;
+  noteEditor.hidden = false;
+  var targetRect = targetNode.getBoundingClientRect();
+  var editorRect = noteEditor.getBoundingClientRect();
+  var margin = 8;
+  var gap = 8;
+  var left = targetRect.right + gap;
+  if (left + editorRect.width > window.innerWidth - margin) {
+    left = targetRect.left - editorRect.width - gap;
+  }
+  left = clamp(left, margin, Math.max(margin, window.innerWidth - editorRect.width - margin));
+  var top = clamp(targetRect.top, margin,
+    Math.max(margin, window.innerHeight - editorRect.height - margin));
+  noteEditor.style.left = left + 'px';
+  noteEditor.style.top = top + 'px';
+}
+
+function openNoteEditor(item, targetNode, isNew) {
+  if (!item || annotationsReadOnly) return;
+  if (activeNoteId !== '' && activeNoteId !== item.id) closeNoteEditor(true);
+  activeNoteId = item.id;
+  noteEditorOriginalText = item.text || '';
+  noteEditorHistorySnapshot = isNew ? '' : beforeAnnotationEdit();
+  noteEditorIsNew = Boolean(isNew);
+  noteEditorText.value = noteEditorOriginalText;
+  noteEditorSwatch.style.backgroundColor = annotationCssColor(item);
+  noteEditorPage.textContent = '页 ' + String(item.page || currentPage);
+  placeNoteEditor(targetNode);
+  publishReaderEditor();
+  setTimeout(function () {
+    if (noteEditor.hidden || activeNoteId !== item.id) return;
+    noteEditorText.focus();
+    noteEditorText.setSelectionRange(noteEditorText.value.length, noteEditorText.value.length);
+  }, 0);
+}
+
+function finishTextEditing(item, node) {
+  if (!item || editingAnnotationId !== item.id) return;
+  var nextText = (node.innerText || '').replace(/\r/g, '');
+  item.text = nextText;
+  var removeEmptyNewText = editingTextIsNew && nextText.trim().length === 0;
+  if (nextText !== editingTextOriginal) {
+    if (!editingTextIsNew) pushHistorySnapshot(editingTextHistorySnapshot);
+    markAnnotationsChanged();
+  }
+  editingAnnotationId = '';
+  editingTextOriginal = '';
+  editingTextHistorySnapshot = '';
+  editingTextIsNew = false;
+  publishReaderEditor();
+  if (removeEmptyNewText) {
+    annotations = annotations.filter(function (annotation) { return annotation.id !== item.id; });
+    markAnnotationsChanged();
+  }
+  renderAllAnnotations(item);
+}
+
+function beginTextEditing(item, isNew) {
+  if (!item || annotationsReadOnly) return;
+  editingAnnotationId = item.id;
+  editingTextOriginal = item.text || '';
+  editingTextHistorySnapshot = isNew ? '' : beforeAnnotationEdit();
+  editingTextIsNew = Boolean(isNew);
+  publishReaderEditor();
+  renderAllAnnotations(item);
+}
+
+window.finishReaderEditor = function () {
+  if (activeNoteId !== '') closeNoteEditor(true);
+  if (editingAnnotationId !== '') {
+    var editor = pagesHost.querySelector('[contenteditable="true"]');
+    if (editor) finishTextEditing(annotationById(editingAnnotationId), editor);
+  }
+  publishReaderEditor();
+};
+
+noteEditorClose.addEventListener('click', function () { closeNoteEditor(true); });
+noteEditorText.addEventListener('input', function () {
+  var item = annotationById(activeNoteId);
+  if (item) {
+    item.text = noteEditorText.value;
+    markAnnotationsChanged();
+  }
+});
+noteEditorText.addEventListener('keydown', function (event) {
+  if (event.key === 'Escape') {
+    event.preventDefault();
+    closeNoteEditor(true);
+  }
+  if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
+    event.preventDefault();
+    closeNoteEditor(true);
+  }
+});
+
+function hideAnnotationContextMenu() {
+  contextMenuAnnotationId = '';
+  annotationContextMenu.hidden = true;
+}
+
+function hideSelectionColorMenu() {
+  quickActions.hidden = true;
+}
+
+function showSelectionActions(captured) {
+  if (!captured || translationBlocked() || !documentHandle || selectionPointerActive) {
+    hideSelectionColorMenu();
+    return;
+  }
+  var selection = window.getSelection();
+  if (!selection || !selection.rangeCount || selection.isCollapsed) return;
+  trackTranslationRange(selection);
+  // Both endpoints invalidate this range. Reuse its final PDF geometry
+  // for the immediate translation poll, without remeasuring the selection.
+  if (translationRange && translationEnabled) translationRange.captured = captured;
+  var rect = selection.getRangeAt(0).getBoundingClientRect();
+  if (!rect || rect.bottom <= 0 || rect.top >= window.innerHeight) return;
+  quickActions.querySelectorAll('button').forEach(function (button) {
+    var action = button.dataset.action;
+    button.selectionId = translationId;
+    button.hidden = action === 'translate' ? !translationEnabled : annotationsReadOnly && action !== 'copy';
+    button.textContent = viewerMessages[action];
+  });
+  quickActions.hidden = false;
+  var bounds = quickActions.getBoundingClientRect();
+  var left = (rect.left + rect.right - bounds.width) / 2;
+  var top = rect.top - bounds.height - 10;
+  quickActions.style.left = clamp(left, 6, window.innerWidth - bounds.width - 6) + 'px';
+  quickActions.style.top = clamp(top > 5 ? top : rect.bottom + 10, 6, window.innerHeight - bounds.height - 6) + 'px';
+}
+
+// Keep focus on the PDF selection. Never use a stale cached range after
+// a document change, selection collapse, or drag of the selection handles.
+quickActions.addEventListener('pointerdown', function (event) { event.preventDefault(); });
+// A range is identified by both DOM endpoints, not by its text. A native
+// editor or a fit-width relayout can collapse it without invalidating the
+// last PDF-coordinate snapshot. The next nonempty range replaces it.
+var translationEnabled = false;
+var translationId = 0;
+var translationRange = null;
+var translationSnapshot = null;
+var translationCopied = false;
+var translationSuppressed = false;
+var translationScroll = null;
+function resetTranslationRange() {
+  if (translationScroll) {
+    viewportHost.style.paddingBottom = '';
+    translationScroll = null;
+  }
+  translationId++;
+  translationRange = translationSnapshot = null;
+  translationCopied = translationSuppressed = false;
+  translateRequest = '';
+}
+function trackTranslationRange(sel) {
+  if (!sel || !sel.rangeCount || sel.isCollapsed) {
+    if (translationRange) {
+      translationId++;
+      translationRange = null;
+      translationCopied = translationSuppressed = false;
+      translateRequest = '';
+    }
+    return;
+  }
+  var old = translationRange;
+  if (old && old.anchor === sel.anchorNode && old.start === sel.anchorOffset &&
+      old.focus === sel.focusNode && old.end === sel.focusOffset) return;
+  resetTranslationRange();
+  translationRange = { anchor: sel.anchorNode, start: sel.anchorOffset,
+    focus: sel.focusNode, end: sel.focusOffset };
+}
+function translationBlocked() {
+  return annotationTool !== 'select' || !annotationContextMenu.hidden ||
+    activeNoteId !== '' || editingAnnotationId !== '' || !!pinchGesture || !!interaction;
+}
+function suppressSelectionTranslation(copied) {
+  trackTranslationRange(window.getSelection());
+  translationSuppressed = true;
+  if (copied) translationCopied = true;
+  translateRequest = '';
+}
+function translationText(text) {
+  return text.slice(0, 3000).replace(/[\ud800-\udbff]$/, '');
+}
+window.setTranslationEnabled = function (enabled) {
+  if (translationEnabled === enabled) return;
+  translationEnabled = enabled === true;
+  resetTranslationRange();
+  quickActions.querySelector('[data-action="translate"]').hidden = !translationEnabled;
+  if (!quickActions.hidden) showSelectionActions(captureTextSelection());
+};
+quickActions.addEventListener('click', function (event) {
+  var action = event.target.dataset.action;
+  if (!action || event.target.hidden) return;
+  hideSelectionColorMenu();
+  // A handle drag or a keyboard change can land before the next frame
+  // redraws the menu. Never apply the old button to the new selection.
+  trackTranslationRange(window.getSelection());
+  if (event.target.selectionId !== undefined &&
+      (event.target.selectionId !== translationId || selectionPointerActive || translationBlocked())) return;
+  var captured = captureTextSelection();
+  if (!captured || annotationTool !== 'select') return;
+  if (action === 'copy') {
+    suppressSelectionTranslation(true);
+    copyRequest = captured.text;
+    if (window.CiteoraAnnotations) notifyReaderEvent('selection');
+  } else if (action === 'translate') {
+    var sel = window.getSelection();
+    translationCopied = translationSuppressed = false;
+    translateRequest = translationText(String(sel));
+    if (window.CiteoraAnnotations) notifyReaderEvent('selection');
+  } else if (!annotationsReadOnly && action === 'note') {
+    resetTranslationRange();
+    var first = captured.ranges[0];
+    var shell = pagesHost.querySelector('.page-shell[data-page="' + first.page + '"]');
+    var rect = first.rects[0];
+    if (!shell || !rect || !shell.clientWidth || !shell.clientHeight) return;
+    window.getSelection().removeAllRanges();
+    clearSelectionPreviews();
+    pendingTextSelection = null;
+    var size = clamp(shell.clientWidth * 0.025, 19, 29);
+    addNote(shell.querySelector('.annotation-layer'), first.page, {
+      x: clamp(rect.right / shell.clientWidth, 0, 1 - size / shell.clientWidth),
+      y: clamp(rect.top / shell.clientHeight, 0, 1 - size / shell.clientHeight)
+    });
+  } else if (!annotationsReadOnly && (action === 'textHighlight' || action === 'underline' || action === 'strikeout')) {
+    resetTranslationRange();
+    pendingAnnotationMode = action;
+    applyPendingTextHighlight();
+  }
+});
+
+document.addEventListener('copy', function (event) {
+  var selection = window.getSelection();
+  if (!selection || selection.isCollapsed || !selection.anchorNode) return;
+  var anchorElement = selection.anchorNode.nodeType === Node.ELEMENT_NODE
+    ? selection.anchorNode : selection.anchorNode.parentElement;
+  if (!anchorElement || !anchorElement.closest('.text-layer')) return;
+  suppressSelectionTranslation(true);
+  hideSelectionColorMenu();
+  var captured = captureTextSelection();
+  if (!captured || !captured.text || !event.clipboardData) return;
+  event.clipboardData.setData('text/plain', captured.text);
+  event.preventDefault();
+});
+
+function addAnnotationStyleOptions(item) {
+  annotationMenuOptions.innerHTML = '';
+  var property = '';
+  var label = '';
+  var currentValue = 0;
+  var minimum = 1;
+  var maximum = 10;
+  if (item.type === 'text') {
+    property = 'fontSize';
+    label = '字号';
+    currentValue = Number(item.fontSize) || 24;
+    minimum = 10;
+    maximum = 72;
+  } else if (item.type === 'area') {
+    property = 'strokeWidth';
+    label = '线宽';
+    currentValue = Number(item.strokeWidth) || 2;
+  } else if (item.type === 'ink') {
+    property = 'strokeWidth';
+    label = '粗细';
+    currentValue = Number(item.strokeWidth) || 5;
+  }
+  if (!property) {
+    annotationMenuOptions.hidden = true;
+    return;
+  }
+  var row = document.createElement('div');
+  row.className = 'annotation-menu-option-row';
+  var caption = document.createElement('span');
+  caption.className = 'annotation-menu-option-label';
+  caption.textContent = label;
+  row.appendChild(caption);
+  var control = document.createElement('div');
+  control.className = 'annotation-style-slider';
+  var ramp = document.createElement('div');
+  ramp.className = 'annotation-style-ramp';
+  var slider = document.createElement('input');
+  slider.type = 'range';
+  slider.className = 'annotation-style-range';
+  slider.min = String(minimum);
+  slider.max = String(maximum);
+  slider.step = '1';
+  slider.value = String(clamp(currentValue, minimum, maximum));
+  slider.setAttribute('aria-label', label);
+  var initialValue = Number(slider.value);
+  var historySnapshot = '';
+  slider.addEventListener('pointerdown', function (event) { event.stopPropagation(); });
+  slider.addEventListener('input', function (event) {
+    event.stopPropagation();
+    if (!historySnapshot) historySnapshot = beforeAnnotationEdit();
+    item[property] = Number(slider.value);
+    renderAllAnnotations(item);
+  });
+  slider.addEventListener('change', function (event) {
+    event.stopPropagation();
+    var finalValue = Number(slider.value);
+    if (finalValue !== initialValue) {
+      pushHistorySnapshot(historySnapshot || beforeAnnotationEdit());
+      item[property] = finalValue;
+      markAnnotationsChanged();
+      renderAllAnnotations(item);
+      initialValue = finalValue;
+    }
+    historySnapshot = '';
+  });
+  control.appendChild(ramp);
+  control.appendChild(slider);
+  row.appendChild(control);
+  annotationMenuOptions.appendChild(row);
+  annotationMenuOptions.hidden = false;
+}
+
+function showAnnotationContextMenu(item, clientX, clientY) {
+  if (!item) return;
+  // Keyboard deletion and the menu must target the same live item.
+  // Discard any previous left click waiting for the native popup poll.
+  advanceAnnotationSelectionEpoch();
+  _clickedAnnotation = null;
+  selectedAnnotationId = item.id;
+  contextMenuAnnotationId = item.id;
+  var annotationTitles = {
+    textHighlight: '高亮标注',
+    underline: '下划线', strikeout: '删除线',
+    note: '便笺注释',
+    text: '文字批注',
+    area: '区域标注',
+    ink: '手写标注'
+  };
+  annotationMenuTitle.textContent = annotationTitles[item.type] || '注记';
+  annotationMenuColors.innerHTML = '';
+  annotationPalette.forEach(function (color) {
+    var button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'annotation-menu-color' +
+      (annotationCssColor(item).toLowerCase() === color ? ' active' : '');
+    button.style.backgroundColor = color;
+    button.title = '更改为 ' + color;
+    button.addEventListener('pointerdown', function (event) { event.stopPropagation(); });
+    button.addEventListener('click', function (event) {
+      event.preventDefault();
+      event.stopPropagation();
+      window.updateAnnotationColor(item.id, color);
+      hideAnnotationContextMenu();
+    });
+    annotationMenuColors.appendChild(button);
+  });
+  addAnnotationStyleOptions(item);
+  annotationContextMenu.hidden = false;
+  var menuRect = annotationContextMenu.getBoundingClientRect();
+  annotationContextMenu.style.left = clamp(clientX, 8, window.innerWidth - menuRect.width - 8) + 'px';
+  annotationContextMenu.style.top = clamp(clientY, 8, window.innerHeight - menuRect.height - 8) + 'px';
+}
+
+function showAnnotationContextMenuAtPoint(page, clientX, clientY) {
+  var hitResult = window.findAnnotationAtPoint(page, clientX, clientY);
+  if (!hitResult || hitResult === 'null') return false;
+  try {
+    var hit = JSON.parse(hitResult);
+    var item = annotationById(hit.annotationId);
+    if (!item) return false;
+    showAnnotationContextMenu(item, clientX, clientY);
+    return true;
+  } catch (error) {
+    return false;
+  }
+}
+
+annotationMenuDelete.addEventListener('pointerdown', function (event) { event.stopPropagation(); });
+annotationMenuDelete.addEventListener('click', function (event) {
+  event.preventDefault();
+  event.stopPropagation();
+  if (contextMenuAnnotationId !== '') window.deleteAnnotationById(contextMenuAnnotationId);
+  hideAnnotationContextMenu();
+});
+document.addEventListener('pointerdown', function (event) {
+  if (!annotationContextMenu.hidden && !annotationContextMenu.contains(event.target)) {
+    hideAnnotationContextMenu();
+  }
+}, true); // Annotation handlers stop bubbling when selecting or dragging.
+document.addEventListener('contextmenu', function (event) {
+  if (annotationContextMenu.contains(event.target) ||
+      event.target.closest('.text-layer')) event.preventDefault();
+});
+document.addEventListener('keydown', function (event) {
+  if (event.key === 'Escape') hideSelectionColorMenu();
+});
+
+/* Reader keyboard shortcuts. Disabled while typing in the note editor,
+   annotation text or form controls so caret navigation stays intact. */
+document.addEventListener('keydown', function (event) {
+  var target = event.target;
+  if (target && target.closest &&
+      target.closest('#note-editor, [contenteditable="true"], input, textarea, select')) {
+    return;
+  }
+  if (!documentHandle) return;
+  var key = String(event.key);
+  if (key === 'Escape') {
+    hideAnnotationContextMenu();
+    if (annotationTool !== 'select') {
+      window.setAnnotationTool('select', annotationColor);
+      window.__toolExited = true;
+      if (typeof notifyReaderEvent === 'function') notifyReaderEvent('viewer');
+    } else if (window.__readerFocus && window.CiteoraAnnotations && window.CiteoraAnnotations.shortcut) {
+      window.CiteoraAnnotations.shortcut(annotationSession, 'escape');
+    } else if (sidebarMode) {
+      window.setSidebarVisible('');
+    }
+    return;
+  }
+  if ((event.ctrlKey || event.metaKey) && (key === 'z' || key === 'Z')) {
+    event.preventDefault();
+    if (event.shiftKey) window.redoAnnotation();
+    else window.undoAnnotation();
+    return;
+  }
+  if ((event.ctrlKey || event.metaKey) && (key === 'y' || key === 'Y')) {
+    event.preventDefault();
+    window.redoAnnotation();
+    return;
+  }
+  if ((event.ctrlKey || event.metaKey) && (key === 'f' || key === 'F')) {
+    event.preventDefault();
+    window.__requestSearchFocus = true;
+    if (typeof notifyReaderEvent === 'function') notifyReaderEvent('viewer');
+    return;
+  }
+  if (event.ctrlKey || event.metaKey || event.altKey) return;
+  if (!event.shiftKey && !event.repeat && !event.isComposing && key.length === 1 &&
+      window.CiteoraAnnotations && window.CiteoraAnnotations.shortcut) {
+    var action = { h: 'highlight', u: 'underline', s: 'strikeout', n: 'note', t: 'text',
+      a: 'area', p: 'ink', e: 'eraser', v: 'select', f: 'focus' }[key.toLowerCase()];
+    if (action && (action === 'focus' || !annotationsReadOnly)) {
+      event.preventDefault();
+      window.CiteoraAnnotations.shortcut(annotationSession, action);
+      return;
+    }
+  }
+  if (key === 'Delete' || key === 'Backspace') {
+    if (selectedAnnotationId !== '') {
+      event.preventDefault();
+      window.deleteSelectedAnnotation();
+    }
+    return;
+  }
+  if (key === 'ArrowRight' || key === 'PageDown') {
+    event.preventDefault();
+    window.renderPage(currentPage + 1);
+    return;
+  }
+  if (key === 'ArrowLeft' || key === 'PageUp') {
+    event.preventDefault();
+    window.renderPage(currentPage - 1);
+    return;
+  }
+  if (key === 'Home') {
+    event.preventDefault();
+    window.renderPage(1);
+    return;
+  }
+  if (key === 'End') {
+    event.preventDefault();
+    window.renderPage(documentHandle.numPages);
+  }
+});
+
+function calculateFitWidthScale(pageWidth) {
+  var available = Math.max(240, viewportHost.clientWidth - 44);
+  if (viewMode === 'spread') available = Math.max(180, (available - 18) / 2);
+  return clamp(available / pageWidth, 0.2, 4);
+}
+
+async function effectiveScale(page) {
+  if (fitMode === 'custom') return zoomScale;
+  var base = page.getViewport({ scale: 1 });
+  zoomScale = calculateFitWidthScale(base.width);
+  if (fitMode === 'page') zoomScale = Math.min(zoomScale, Math.max(0.1, (viewportHost.clientHeight - 38) / base.height));
+  return zoomScale;
+}
+
+function makePageShell(pageNumber) {
+  var shell = document.createElement('div');
+  shell.className = 'page-shell tool-' + annotationTool;
+  shell.dataset.page = String(pageNumber);
+  var canvas = document.createElement('canvas');
+  var pdfAnnotationLayer = document.createElement('div');
+  pdfAnnotationLayer.className = 'pdf-annotation-layer';
+  pdfAnnotationLayer.dataset.page = String(pageNumber);
+  var selectionLayer = document.createElement('div');
+  selectionLayer.className = 'selection-preview-layer';
+  selectionLayer.dataset.page = String(pageNumber);
+  var textLayer = document.createElement('div');
+  textLayer.className = 'text-layer';
+  textLayer.dataset.page = String(pageNumber);
+  var layer = document.createElement('div');
+  layer.className = 'annotation-layer tool-' + annotationTool;
+  layer.dataset.page = String(pageNumber);
+  var searchLayer = document.createElement('div');
+  searchLayer.className = 'search-highlight-layer';
+  searchLayer.dataset.page = String(pageNumber);
+  shell.appendChild(canvas);
+  shell.appendChild(pdfAnnotationLayer);
+  shell.appendChild(layer);
+  shell.appendChild(searchLayer);
+  shell.appendChild(selectionLayer);
+  shell.appendChild(textLayer);
+  bindAnnotationEvents(layer);
+  bindTextSelectionEvents(textLayer, shell);
+  updateShellToolState(shell);
+  return shell;
+}
+
+function updateShellToolState(shell) {
+  var tool = annotationTool === 'eraser' ? 'ink' : annotationTool;
+  var editing = editingAnnotationId !== '' && annotationForPage(shell.dataset.page)
+    .some(function (item) { return item.id === editingAnnotationId; });
+  shell.className = 'page-shell tool-' + tool +
+    (editing ? ' editing-annotation' : '');
+  var layer = shell.querySelector('.annotation-layer');
+  if (layer) layer.className = 'annotation-layer tool-' + tool;
+}
+
+function createInkSvg(points, color, strokeWidth, className) {
+  var svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('class', className || 'annotation ink');
+  svg.setAttribute('viewBox', '0 0 1000 1000');
+  /* A PDF page is not square. Without this setting SVG centers and scales
+     the 1000x1000 viewBox uniformly, so the visible stroke is displaced
+     from the pointer on portrait pages. */
+  svg.setAttribute('preserveAspectRatio', 'none');
+  var path = document.createElementNS('http://www.w3.org/2000/svg', 'polyline');
+  path.setAttribute('points', (points || []).map(function (point) {
+    return Math.round(point.x * 1000) + ',' + Math.round(point.y * 1000);
+  }).join(' '));
+  path.setAttribute('fill', 'none');
+  path.setAttribute('stroke', color || '#ef5350');
+  path.setAttribute('stroke-width', String(strokeWidth || 5));
+  path.setAttribute('vector-effect', 'non-scaling-stroke');
+  path.setAttribute('stroke-linecap', 'round');
+  path.setAttribute('stroke-linejoin', 'round');
+  svg.appendChild(path);
+  svg._citeoraPath = path;
+  return svg;
+}
+
+function updateInkPreview(interactionState) {
+  if (!interactionState || !interactionState.previewPath) return;
+  interactionState.previewPath.setAttribute('points', interactionState.points.map(function (point) {
+    return Math.round(point.x * 1000) + ',' + Math.round(point.y * 1000);
+  }).join(' '));
+}
+
+function selectAnnotation(item, event) {
+  event.stopPropagation();
+  selectedAnnotationId = item.id;
+  renderAllAnnotations(item);
+}
+
+function renderAnnotations(shell) {
+  var layer = shell.querySelector('.annotation-layer');
+  if (!layer) return;
+  var pageNumber = Number(shell.dataset.page);
+  var items = annotationForPage(pageNumber);
+  // A clientWidth read after each append forces a fresh layout for every mark.
+  var pageWidth = items.length ? shell.clientWidth : 0;
+  shell.dataset.annotationMounted = '1';
+  shell._paintedSelectionId = '';
+  var nodes = shell._annotationNodes = new Map();
+  layer.innerHTML = '';
+  updateShellToolState(shell);
+  items.forEach(function (item) {
+    if (item.id === selectedAnnotationId) shell._paintedSelectionId = item.id;
+    if (item.type === 'ink') {
+      var svg = createInkSvg(item.points || [], annotationCssColor(item, '#ef5350'),
+        Number(item.strokeWidth) || 5,
+        'annotation ink' + (item.id === selectedAnnotationId ? ' selected' : ''));
+      svg.dataset.id = item.id;
+      if (item.opacity > 0 && item.opacity < 1) svg.style.opacity = String(item.opacity);
+      layer.appendChild(svg);
+      return;
+    }
+    if (item.type === 'textHighlight' || item.type === 'underline' || item.type === 'strikeout') {
+      var annotationPosition = CiteoraPdfSelection.positionForPage(item, pageNumber - 1, shell);
+      // A distant page can be recycled before the next native poll. Keep
+      // its converted geometry without modifying the document or history.
+      if (annotationPosition && Array.isArray(item.rects) && !item.position && !item.positions) {
+        legacyPositions.set(JSON.stringify([item.id, pageNumber, item.rects]), annotationPosition);
+      }
+      var displayRects = CiteoraPdfSelection.positionRectsForView(annotationPosition, shell);
+      displayRects.forEach(function (rect) {
+        var fragment = document.createElement('div');
+        fragment.className = 'annotation text-highlight' +
+          (item.id === selectedAnnotationId ? ' selected' : '');
+        fragment.dataset.id = item.id;
+        fragment.style.left = rect.left + 'px';
+        fragment.style.top = rect.top + 'px';
+        fragment.style.width = Math.max(0.5, rect.right - rect.left) + 'px';
+        fragment.style.height = Math.max(0.5, rect.bottom - rect.top) + 'px';
+        if (item.type === 'underline' || item.type === 'strikeout') {
+          fragment.style.height = '2px';
+          fragment.style.top = Math.max(0, item.type === 'strikeout' ? (rect.top + rect.bottom) / 2 - 1 : rect.bottom - 2) + 'px';
+          fragment.style.backgroundColor = annotationCssColor(item);
+          fragment.style.opacity = String(isDarkTheme ? 0.9 : 1.0);
+          fragment.style.mixBlendMode = isDarkTheme ? 'normal' : 'multiply';
+        } else {
+          fragment.style.backgroundColor = colorWithAlpha(
+            annotationCssColor(item), isDarkTheme ? 0.32 : 0.4);
+          fragment.style.opacity = '1';
+          fragment.style.mixBlendMode = 'normal';
+        }
+        fragment.addEventListener('pointerdown', function (event) {
+          if (event.button === 2) {
+            event.preventDefault();
+            event.stopPropagation();
+            showAnnotationContextMenu(item, event.clientX, event.clientY);
+            return;
+          }
+          // Left-click on annotation: store for ArkTS polling (always, even in select mode)
+          if (event.button === 0) {
+            rememberAnnotationClick(item, event);
+            // In select mode, don't call selectAnnotation so event passes through to text layer
+            if (annotationTool !== 'select') {
+              selectAnnotation(item, event);
+            }
+          }
+        });
+        fragment.addEventListener('contextmenu', function (event) {
+          event.preventDefault();
+          event.stopPropagation();
+          showAnnotationContextMenu(item, event.clientX, event.clientY);
+        });
+        layer.appendChild(fragment);
+      });
+      return;
+    }
+    var node = document.createElement('div');
+    nodes.set(item.id, node);
+    node.className = 'annotation ' + item.type + (item.id === selectedAnnotationId ? ' selected' : '');
+    node.dataset.id = item.id;
+    node.style.left = (item.x * 100) + '%';
+    node.style.top = (item.y * 100) + '%';
+    if (item.type === 'area') {
+      node.style.width = (item.w * 100) + '%';
+      node.style.height = (item.h * 100) + '%';
+      node.style.color = annotationCssColor(item);
+      node.style.borderWidth = Math.max(1, (Number(item.strokeWidth) || 2) *
+        pageWidth / 612) + 'px';
+      node.style.background = 'transparent';
+      node.textContent = '';
+      if (item.id === selectedAnnotationId && !annotationsReadOnly) {
+        var dirs = ['nw', 'n', 'ne', 'w', 'e', 'sw', 's', 'se'];
+        dirs.forEach(function (dir) {
+          var handle = document.createElement('div');
+          handle.className = 'area-resize-handle';
+          handle.dataset.dir = dir;
+          handle.addEventListener('pointerdown', function (event) {
+            if (event.button !== 0 || event.isPrimary === false || annotationsReadOnly) return;
+            event.preventDefault();
+            event.stopPropagation();
+            event.stopImmediatePropagation();
+            var shellRect = shell.getBoundingClientRect();
+            var startPointer = { x: event.clientX, y: event.clientY };
+            // Legacy rectangles may be clipped or store numeric strings.
+            // Move only the grabbed edges, bounded by the opposite edges.
+            var startX = clamp(Number(item.x), 0, 0.996);
+            var startY = clamp(Number(item.y), 0, 0.996);
+            var right = clamp(Number(item.x) + Number(item.w), startX + 0.004, 1);
+            var bottom = clamp(Number(item.y) + Number(item.h), startY + 0.004, 1);
+            var dirStr = dir;
+            var resized = false;
+            function onMove(e) {
+              if (!shellRect.width || !shellRect.height) return;
+              var dx = (e.clientX - startPointer.x) / shellRect.width;
+              var dy = (e.clientY - startPointer.y) / shellRect.height;
+              var x = dirStr.includes('w') ? clamp(startX + dx, 0, right - 0.004) : startX;
+              var y = dirStr.includes('n') ? clamp(startY + dy, 0, bottom - 0.004) : startY;
+              var w = (dirStr.includes('e') ? clamp(right + dx, startX + 0.004, 1) : right) - x;
+              var h = (dirStr.includes('s') ? clamp(bottom + dy, startY + 0.004, 1) : bottom) - y;
+              if (x === item.x && y === item.y && w === item.w && h === item.h) return;
+              if (!resized) rememberHistory();
+              resized = true;
+              item.x = x;
+              item.y = y;
+              item.w = w;
+              item.h = h;
+              updateAreaGeometry(shell, item);
+            }
+            bindAreaDrag(layer, event.pointerId, item, onMove, function () { return resized; });
+          });
+          node.appendChild(handle);
+        });
+        node.style.cursor = 'move';
+        node.addEventListener('pointerdown', function (event) {
+          if (event.button !== 0 || event.isPrimary === false || annotationsReadOnly) return;
+          if (event.target.classList.contains('area-resize-handle')) return;
+          event.preventDefault();
+          event.stopPropagation();
+          event.stopImmediatePropagation();
+          var shellRect = shell.getBoundingClientRect();
+          var startPointer = { x: event.clientX, y: event.clientY };
+          var startX = Number(item.x);
+          var startY = Number(item.y);
+          var moved = false;
+          function onMove(e) {
+            if (!shellRect.width || !shellRect.height) return;
+            var dx = (e.clientX - startPointer.x) / shellRect.width;
+            var dy = (e.clientY - startPointer.y) / shellRect.height;
+            // Tiny legacy widths can round 1 - w back to 1, an invalid anchor.
+            var x = Math.max(0, Math.min(1 - Math.max(item.w, 0.004), startX + dx));
+            var y = Math.max(0, Math.min(1 - Math.max(item.h, 0.004), startY + dy));
+            if (x === item.x && y === item.y) return;
+            if (!moved) rememberHistory();
+            moved = true;
+            item.x = x;
+            item.y = y;
+            updateAreaGeometry(shell, item);
+          }
+          bindAreaDrag(layer, event.pointerId, item, onMove, function () { return moved; });
+        });
+      }
+    } else if (item.type === 'note') {
+      var noteSize = clamp(pageWidth * 0.025, 19, 29);
+      node.style.width = noteSize + 'px';
+      node.style.height = noteSize + 'px';
+      node.style.background = annotationCssColor(item);
+      node.textContent = '';
+    } else {
+      var displayFontSize = Math.max(10, (Number(item.fontSize) || 24) *
+        pageWidth / 612);
+      node.style.color = annotationCssColor(item, '#ef5350');
+      node.style.fontSize = displayFontSize + 'px';
+      node.style.background = 'transparent';
+      node.textContent = item.text || '';
+      if (editingAnnotationId === item.id) {
+        node.contentEditable = 'true';
+        node.dataset.placeholder = '输入文字';
+        node.addEventListener('input', function () {
+          item.text = (node.innerText || '').replace(/\r/g, '');
+          markAnnotationsChanged();
+        });
+        node.addEventListener('blur', function () { finishTextEditing(item, node); });
+        node.addEventListener('keydown', function (event) {
+          if (event.key === 'Escape' || ((event.ctrlKey || event.metaKey) && event.key === 'Enter')) {
+            event.preventDefault();
+            node.blur();
+          }
+        });
+        setTimeout(function () {
+          if (!node.isConnected || editingAnnotationId !== item.id) return;
+          node.focus();
+          var range = document.createRange();
+          range.selectNodeContents(node);
+          range.collapse(false);
+          var selection = window.getSelection();
+          selection.removeAllRanges();
+          selection.addRange(range);
+        }, 0);
+      }
+    }
+    node.addEventListener('pointerdown', function (event) {
+      if (editingAnnotationId === item.id) {
+        event.stopPropagation();
+        return;
+      }
+      selectAnnotation(item, event);
+    });
+    node.addEventListener('dblclick', function (event) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (item.type === 'note') openNoteEditor(item, node, false);
+      if (item.type === 'text') beginTextEditing(item, false);
+    });
+    node.addEventListener('contextmenu', function (event) {
+      event.preventDefault();
+      event.stopPropagation();
+      showAnnotationContextMenu(item, event.clientX, event.clientY);
+    });
+    layer.appendChild(node);
+  });
+}
+
+// Geometry updates during a drag are local. Commit once before a page
+// rebuild or session handoff can detach the layer and lose pointerup.
+function bindAreaDrag(layer, pointerId, item, move, changed) {
+  if (pagesHost._finishAreaDrag) pagesHost._finishAreaDrag();
+  layer.setPointerCapture(pointerId);
+  function onMove(event) {
+    if (event.pointerId !== pointerId || pagesHost._finishAreaDrag !== finish ||
+        annotationsReadOnly || annotationById(item.id) !== item) return;
+    move(event);
+  }
+  function finish(event) {
+    if ((event && event.pointerId !== pointerId) || pagesHost._finishAreaDrag !== finish) return;
+    pagesHost._finishAreaDrag = null;
+    layer.removeEventListener('pointermove', onMove);
+    layer.removeEventListener('pointerup', finish);
+    layer.removeEventListener('pointercancel', finish);
+    layer.removeEventListener('lostpointercapture', finish);
+    if (changed() && !annotationsReadOnly) finishAreaEdit(item);
+    if (layer.hasPointerCapture && layer.hasPointerCapture(pointerId)) layer.releasePointerCapture(pointerId);
+  }
+  pagesHost._finishAreaDrag = finish;
+  layer.addEventListener('pointermove', onMove);
+  layer.addEventListener('pointerup', finish);
+  layer.addEventListener('pointercancel', finish);
+  layer.addEventListener('lostpointercapture', finish);
+}
+
+function updateAreaGeometry(shell, item) {
+  historyBaseline = null;
+  var node = shell._annotationNodes && shell._annotationNodes.get(item.id);
+  if (!node) return;
+  node.style.left = (item.x * 100) + '%';
+  node.style.top = (item.y * 100) + '%';
+  node.style.width = (item.w * 100) + '%';
+  node.style.height = (item.h * 100) + '%';
+}
+
+function finishAreaEdit(item) {
+  if (annotationById(item.id) !== item) return;
+  markAnnotationsChanged();
+  if (Array.isArray(item.positions) && item.positions.length > 1) renderAllAnnotations(item);
+}
+
+function renderAllAnnotations(changed) {
+  var toolsOnly = changed === 'tool';
+  var dirty = null;
+  var selectionPages = null;
+  if (changed && !toolsOnly) {
+    dirty = new Set();
+    var include = function (item) {
+      if (item) annotationPages(item).forEach(function (page) { dirty.add(page); });
+    };
+    if (Array.isArray(changed)) changed.forEach(include);
+    else include(changed);
+    var selected = selectedAnnotationId === '' ? null : annotationById(selectedAnnotationId);
+    if (selected) selectionPages = new Set(annotationPages(selected));
+  }
+  // Placeholder shells will paint with the current tool and data once
+  // their text models are ready. A recycled page has neither marker.
+  pagesHost.querySelectorAll('.page-shell[data-rendered-epoch], .page-shell[data-annotation-mounted]')
+    .forEach(function (shell) {
+      if (toolsOnly) return updateShellToolState(shell);
+      var page = Number(shell.dataset.page);
+      var selection = selectionPages && selectionPages.has(page) ? selectedAnnotationId : '';
+      if (!dirty || dirty.has(page) || shell._paintedSelectionId !== selection) renderAnnotations(shell);
+    });
+}
+
+function migrateLegacyAnnotations(items) {
+  var migrated = false;
+  items.forEach(function (item) {
+    if (!Array.isArray(item.rects) || item.position || Array.isArray(item.positions)) return;
+    var pageNumber = Number(item.page || 1);
+    // Far-away pages release their text models. Reuse the conversion
+    // for identical geometry only, without changing undo/redo snapshots.
+    var key = JSON.stringify([item.id, pageNumber, item.rects]);
+    var position = legacyPositions.get(key);
+    if (!position) {
+      var shell = pagesHost.querySelector('.page-shell[data-page="' + pageNumber + '"]');
+      if (!shell || !pageTextModel(shell)) return;
+      position = CiteoraPdfSelection.positionForPage(item, pageNumber - 1, shell);
+      if (!position) return;
+      legacyPositions.set(key, position);
+    }
+    item.schemaVersion = 2;
+    item.position = position;
+    delete item.rects;
+    migrated = true;
+  });
+  return migrated;
+}
+
+function clearSelectionPreviews() {
+  selectionPreviewLayers.forEach(function (layer) { layer.innerHTML = ''; });
+  selectionPreviewLayers = [];
+}
+
+function renderSelectionPreview() {
+  var selection = window.getSelection();
+  // Read geometry before changing the DOM. A drag needs only local boxes;
+  // PDF coordinates and exact text are captured once on release.
+  var captured = CiteoraPdfSelection.captureSelection(pagesHost, selection, selectionPointerActive);
+  if (!captured) {
+    clearSelectionPreviews();
+    if (!selection || selection.isCollapsed) hideSelectionColorMenu();
+    return null;
+  }
+  var activeLayers = [];
+  captured.ranges.forEach(function (range) {
+    var shell = pagesHost.querySelector('.page-shell[data-page="' + range.page + '"]');
+    var layer = shell && shell.querySelector('.selection-preview-layer');
+    if (!layer) return;
+    activeLayers.push(layer);
+    range.rects.forEach(function (rect, index) {
+      var fragment = layer.children[index];
+      if (!fragment) {
+        fragment = document.createElement('div');
+        fragment.className = 'selection-preview';
+        layer.appendChild(fragment);
+      }
+      fragment.style.left = rect.left + 'px';
+      fragment.style.top = rect.top + 'px';
+      fragment.style.width = (rect.right - rect.left) + 'px';
+      fragment.style.height = (rect.bottom - rect.top) + 'px';
+    });
+    while (layer.children.length > range.rects.length) layer.removeChild(layer.lastElementChild);
+  });
+  selectionPreviewLayers.forEach(function (layer) {
+    if (activeLayers.indexOf(layer) === -1) layer.innerHTML = '';
+  });
+  selectionPreviewLayers = activeLayers;
+  if (!selectionPointerActive) pendingTextSelection = captured;
+  return captured;
+}
+
+function scheduleSelectionPreview() {
+  trackTranslationRange(window.getSelection());
+  if (selectionPreviewFrame || selectionFinishTimer) return;
+  selectionPreviewFrame = requestAnimationFrame(function () {
+    selectionPreviewFrame = 0;
+    var captured = renderSelectionPreview();
+    if (!captured) {
+      pendingTextSelection = null;
+      hideSelectionColorMenu();
+    } else if (!selectionPointerActive) {
+      showSelectionActions(captured);
+      if (translationEnabled) notifyReaderEvent('selection');
+    }
+  });
+}
+
+function captureTextSelection() {
+  var selection = window.getSelection();
+  var captured = CiteoraPdfSelection.captureSelection(pagesHost, selection);
+  if (!captured) return null;
+  pendingTextSelection = captured;
+  return pendingTextSelection;
+}
+
+function applyPendingTextHighlight() {
+  if (annotationsReadOnly || !pendingTextSelection || !pendingTextSelection.positions ||
+      pendingTextSelection.positions.length === 0) return false;
+  rememberHistory();
+  var mode = pendingAnnotationMode || 'textHighlight';
+  var annotation = {
+    schemaVersion: 2,
+    id: nextAnnotationId(), page: pendingTextSelection.page, type: mode,
+    color: annotationColor.toLowerCase(), opacity: isDarkTheme ? 0.3 : 0.4, x: 0, y: 0, w: 0, h: 0,
+    text: pendingTextSelection.text, points: [], position: pendingTextSelection.positions[0],
+    selection: { anchor: pendingTextSelection.anchor, head: pendingTextSelection.head }
+  };
+  if (pendingTextSelection.positions.length > 1) {
+    annotation.positions = pendingTextSelection.positions;
+  }
+  annotations.push(annotation);
+  pendingTextSelection = null;
+  pendingAnnotationMode = null;
+  var selection = window.getSelection();
+  if (selection) selection.removeAllRanges();
+  clearSelectionPreviews();
+  hideSelectionColorMenu();
+  markAnnotationsChanged();
+  renderAllAnnotations(annotation);
+  return true;
+}
+
+function cancelSelectionFrame() {
+  if (selectionPreviewFrame) cancelAnimationFrame(selectionPreviewFrame);
+  if (selectionFinishTimer) clearTimeout(selectionFinishTimer);
+  selectionFinishTimer = selectionPreviewFrame = 0;
+}
+
+function bindTextSelectionEvents(textLayer, shell) {
+  textLayer.addEventListener('pointerup', function (event) {
+    if (selectionPointerActive && event.pointerId !== selectionPointerId) return;
+    var completedSelectionGesture = selectionPointerActive && event.button === 0;
+    selectionPointerActive = false;
+    if (!completedSelectionGesture) return;
+    cancelSelectionFrame();
+    var tool = annotationTool;
+    // Wait for the browser's default pointerup selection, not another
+    // animation frame. A new pointer or document cancels this work.
+    selectionFinishTimer = setTimeout(function () {
+      selectionFinishTimer = 0;
+      if (!shell.isConnected || selectionPointerActive || tool !== annotationTool) return;
+      var captured = renderSelectionPreview();
+      if (captured && (tool === 'highlight' || tool === 'underline' || tool === 'strikeout')) {
+        pendingAnnotationMode = tool === 'highlight' ? 'textHighlight' : tool;
+        applyPendingTextHighlight();
+      }
+      if (tool === 'select' && captured) {
+        showSelectionActions(captured);
+        if (translationEnabled) notifyReaderEvent('selection');
+      }
+    }, 0);
+  });
+  // Detect annotation hits at text-layer level because it sits above the annotation layer.
+  textLayer.addEventListener('pointerdown', function (event) {
+    var page = Number(shell.dataset.page);
+    if (event.button === 2) {
+      if (showAnnotationContextMenuAtPoint(page, event.clientX, event.clientY)) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+      return;
+    }
+    if (event.button === 0 && event.isPrimary !== false) {
+      selectionPointerId = event.pointerId;
+      selectionPointerActive = true;
+      pendingTextSelection = null;
+      hideSelectionColorMenu();
+    }
+    if (annotationTool !== 'select') return;
+    if (event.button !== 0 || event.isPrimary === false) return;
+    var hitResult = findAnnotationAtPoint(page, event.clientX, event.clientY);
+    if (hitResult && hitResult !== 'null') {
+      try {
+        var hitParsed = JSON.parse(hitResult);
+        var hitItem = annotationById(hitParsed.annotationId);
+        if (!hitItem || (hitItem.type !== 'textHighlight' && hitItem.type !== 'underline' && hitItem.type !== 'strikeout')) {
+          return;
+        }
+        rememberAnnotationClick(hitItem, event);
+      } catch (e) {
+        // Ignore parse errors
+      }
+    }
+  });
+  textLayer.addEventListener('dblclick', function (event) {
+    if (annotationTool !== 'select') return;
+    var page = Number(shell.dataset.page);
+    var hitResult = findAnnotationAtPoint(page, event.clientX, event.clientY);
+    if (!hitResult || hitResult === 'null') return;
+    try {
+      var hit = JSON.parse(hitResult);
+      var item = annotationById(hit.annotationId);
+      var node = shell.querySelector('.annotation[data-id="' + hit.annotationId + '"]');
+      if (!item || !node) return;
+      if (item.type === 'note') {
+        event.preventDefault();
+        event.stopPropagation();
+        openNoteEditor(item, node, false);
+      }
+      if (item.type === 'text') {
+        event.preventDefault();
+        event.stopPropagation();
+        beginTextEditing(item, false);
+      }
+    } catch (error) {
+      console.warn('Failed to open annotation editor', error);
+    }
+  });
+  textLayer.addEventListener('contextmenu', function (event) {
+    var page = Number(shell.dataset.page);
+    if (showAnnotationContextMenuAtPoint(page, event.clientX, event.clientY)) {
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
+    showSelectionActions(captureTextSelection());
+  });
+  textLayer.addEventListener('pointercancel', function (event) {
+    if (event && event.pointerId !== selectionPointerId) return;
+    selectionPointerActive = false;
+    hideSelectionColorMenu();
+  });
+}
+
+document.addEventListener('selectionchange', scheduleSelectionPreview);
+document.addEventListener('contextmenu', function () {
+  suppressSelectionTranslation(false);
+}, true);
+document.addEventListener('keydown', function (event) {
+  if (event.key === 'Escape') suppressSelectionTranslation(false);
+});
+document.addEventListener('pointerdown', function (event) {
+  if (event.button === 0 && event.isPrimary !== false && event.target.closest('.text-layer')) {
+    cancelSelectionFrame();
+    resetTranslationRange();
+    if (selectedAnnotationId !== '' && editingAnnotationId === '' && activeNoteId === '') {
+      clearAnnotationSelection();
+      renderAllAnnotations([]);
+    }
+  }
+}, true);
+// Select on press for keyboard operations, but expose the popup only on
+// release. Starting a text selection on a highlight is not a click.
+function pendingAnnotationPointer(event) {
+  return event && _clickedAnnotation && _clickedAnnotation.pointerId !== undefined &&
+    _clickedAnnotation.pointerId === event.pointerId;
+}
+function annotationPointerMoved(event) {
+  return Math.hypot(event.clientX - _clickedAnnotation.rect.left,
+    event.clientY - _clickedAnnotation.rect.top) > 5;
+}
+document.addEventListener('pointermove', function (event) {
+  if (pendingAnnotationPointer(event) && annotationPointerMoved(event)) clearAnnotationSelection();
+}, true);
+document.addEventListener('pointerup', function (event) {
+  if (!pendingAnnotationPointer(event)) return;
+  var selected = window.getSelection();
+  if (annotationPointerMoved(event) || (selected && !selected.isCollapsed) || translationBlocked()) {
+    clearAnnotationSelection();
+    return;
+  }
+  delete _clickedAnnotation.pointerId;
+  notifyReaderEvent('viewer');
+}, true);
+document.addEventListener('pointercancel', function (event) {
+  if (pendingAnnotationPointer(event)) clearAnnotationSelection();
+  if (selectionPointerActive && (!event || selectionPointerId === event.pointerId)) {
+    selectionPointerActive = false;
+    suppressSelectionTranslation(false);
+    hideSelectionColorMenu();
+  }
+}, true);
+document.addEventListener('pointerup', function (event) {
+  if (selectionPointerActive && (!event || selectionPointerId === event.pointerId)) {
+    selectionPointerActive = false;
+    scheduleSelectionPreview();
+  }
+});
+
+function normalizedPoint(layer, event) {
+  var rect = layer.getBoundingClientRect();
+  return {
+    x: clamp((event.clientX - rect.left) / rect.width, 0, 1),
+    y: clamp((event.clientY - rect.top) / rect.height, 0, 1)
+  };
+}
+
+function addNote(layer, page, point) {
+  if (!layer || annotationsReadOnly) return;
+  closeNoteEditor(true);
+  rememberHistory();
+  var note = {
+    id: nextAnnotationId(), page: page, type: 'note', color: annotationColor.toLowerCase(),
+    opacity: 1, x: point.x, y: point.y, w: 0, h: 0, text: '', points: []
+  };
+  annotations.push(note);
+  markAnnotationsChanged();
+  renderAllAnnotations(note);
+  openNoteEditor(note, layer.querySelector('.annotation[data-id="' + note.id + '"]'), true);
+}
+
+function bindAnnotationEvents(layer) {
+  layer.addEventListener('pointerdown', function (event) {
+    if (annotationsReadOnly) return;
+    var page = Number(layer.dataset.page);
+    if (event.button === 2) {
+      if (showAnnotationContextMenuAtPoint(page, event.clientX, event.clientY)) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+      return;
+    }
+    var drawing = annotationTool === 'ink' || annotationTool === 'eraser';
+    var hardwareEraser = drawing && event.pointerType === 'pen' && (event.buttons & 32);
+    if (event.button !== 0 && !hardwareEraser) return;
+    // Filter palm contacts before tearing down a gesture or capturing a new pointer.
+    if (drawing && event.pointerType === 'touch') {
+      if (penRecentlyActive() || pinchGesture || !event.isPrimary) return;
+      if (inkPenOnly) {
+        fingerPan = { id: event.pointerId, x: event.clientX, y: event.clientY };
+        layer.setPointerCapture(event.pointerId);
+        return;
+      }
+    }
+    if (drawing && event.pointerType === 'pen') {
+      activeInkPen = event.pointerId;
+      fingerPan = null;
+    }
+    if (interaction && interaction.pointerId !== event.pointerId) {
+      // A stale gesture (e.g. a palm stroke started before the pen came
+      // down) must be torn down or its preview node would linger.
+      if (interaction.previewNode && interaction.previewNode.parentNode) {
+        interaction.previewNode.parentNode.removeChild(interaction.previewNode);
+      }
+      interaction = null;
+    }
+    if (hardwareEraser || annotationTool === 'eraser') {
+      // Hardware eraser button on the stylus removes the nearest ink stroke.
+      event.preventDefault();
+      layer.setPointerCapture(event.pointerId);
+      eraseInkAtPoint(page, event.clientX, event.clientY);
+      penEraser = { pointerId: event.pointerId };
+      return;
+    }
+    if (annotationTool === 'select') {
+      selectedAnnotationId = '';
+      renderAllAnnotations([]);
+      return;
+    }
+    var point = normalizedPoint(layer, event);
+    if (annotationTool === 'note' || annotationTool === 'text') {
+      // These are top-left anchors. Keep a visible icon or first glyph
+      // inside the sheet even when a touch lands exactly on its border.
+      var bounds = layer.getBoundingClientRect();
+      if (!bounds.width || !bounds.height) return;
+      var inset = annotationTool === 'note' ? clamp(bounds.width * 0.025, 19, 29) : 24;
+      point.x = Math.min(point.x, Math.max(0, 1 - inset / bounds.width));
+      point.y = Math.min(point.y, Math.max(0, 1 - inset / bounds.height));
+    }
+    if (annotationTool === 'note') {
+      event.preventDefault();
+      addNote(layer, page, point);
+      return;
+    }
+    if (annotationTool === 'text') {
+      event.preventDefault();
+      rememberHistory();
+      var textItem = {
+        id: nextAnnotationId(), page: page, type: 'text', color: annotationColor.toLowerCase(),
+        opacity: 1, x: point.x, y: point.y, w: 0, h: 0,
+        text: '', fontSize: 24, points: []
+      };
+      annotations.push(textItem);
+      markAnnotationsChanged();
+      beginTextEditing(textItem, true);
+      return;
+    }
+    if (annotationTool === 'area') {
+      event.preventDefault();
+      layer.setPointerCapture(event.pointerId);
+      var areaPreview = document.createElement('div');
+      areaPreview.className = 'annotation area';
+      areaPreview.style.left = (point.x * 100) + '%';
+      areaPreview.style.top = (point.y * 100) + '%';
+      areaPreview.style.width = '0';
+      areaPreview.style.height = '0';
+      areaPreview.style.color = annotationColor;
+      areaPreview.style.borderWidth = '2px';
+      areaPreview.style.pointerEvents = 'none';
+      layer.appendChild(areaPreview);
+      interaction = {
+        page: page, start: point, points: [point], pointerId: event.pointerId,
+        type: 'area', previewNode: areaPreview
+      };
+      return;
+    }
+    if (annotationTool !== 'ink') return;
+    event.preventDefault();
+    layer.setPointerCapture(event.pointerId);
+    var inkPreview = createInkSvg([point], annotationColor, inkWidth, 'annotation ink');
+    inkPreview.style.opacity = String(inkOpacity);
+    inkPreview.style.pointerEvents = 'none';
+    layer.appendChild(inkPreview);
+    interaction = {
+      page: page, start: point, points: [point], pointerId: event.pointerId,
+      type: 'ink', previewNode: inkPreview, previewPath: inkPreview._citeoraPath,
+      width: inkWidth, color: annotationColor, opacity: inkOpacity
+    };
+  });
+  layer.addEventListener('pointermove', function (event) {
+    if (fingerPan && fingerPan.id === event.pointerId) {
+      viewportHost.scrollBy({ left: fingerPan.x - event.clientX, top: fingerPan.y - event.clientY, behavior: 'instant' });
+      fingerPan.x = event.clientX;
+      fingerPan.y = event.clientY;
+      return;
+    }
+    if (penEraser && penEraser.pointerId === event.pointerId) {
+      if (annotationTool === 'eraser' || (event.pointerType === 'pen' && (event.buttons & 32))) {
+        eraseInkAtPoint(Number(layer.dataset.page), event.clientX, event.clientY);
+      } else {
+        penEraser = null;
+      }
+      return;
+    }
+    if (!interaction || interaction.pointerId !== event.pointerId) return;
+    if (interaction.type === 'area') {
+      var areaPoint = normalizedPoint(layer, event);
+      var left = Math.min(interaction.start.x, areaPoint.x);
+      var top = Math.min(interaction.start.y, areaPoint.y);
+      interaction.previewNode.style.left = (left * 100) + '%';
+      interaction.previewNode.style.top = (top * 100) + '%';
+      interaction.previewNode.style.width = (Math.abs(areaPoint.x - interaction.start.x) * 100) + '%';
+      interaction.previewNode.style.height = (Math.abs(areaPoint.y - interaction.start.y) * 100) + '%';
+    }
+    if (interaction.type === 'ink') {
+      var pointerEvents = event.getCoalescedEvents ? event.getCoalescedEvents() : [event];
+      for (var eventIndex = 0; eventIndex < pointerEvents.length; eventIndex++) {
+        interaction.points.push(normalizedPoint(layer, pointerEvents[eventIndex]));
+      }
+      updateInkPreview(interaction);
+    }
+  });
+  layer.addEventListener('pointerup', function (event) {
+    if (activeInkPen === event.pointerId) activeInkPen = null;
+    if (fingerPan && fingerPan.id === event.pointerId) fingerPan = null;
+    if (penEraser && penEraser.pointerId === event.pointerId) {
+      penEraser = null;
+      return;
+    }
+    if (!interaction || interaction.pointerId !== event.pointerId) return;
+    var point = normalizedPoint(layer, event);
+    if (interaction.previewNode && interaction.previewNode.parentNode) {
+      interaction.previewNode.parentNode.removeChild(interaction.previewNode);
+    }
+    if (interaction.type === 'area') {
+      var left = Math.min(interaction.start.x, point.x);
+      var top = Math.min(interaction.start.y, point.y);
+      var width = Math.abs(point.x - interaction.start.x);
+      var height = Math.abs(point.y - interaction.start.y);
+      if (width > 0.004 && height > 0.004) {
+        rememberHistory();
+        annotations.push({
+          id: nextAnnotationId(), page: interaction.page, type: 'area',
+          color: annotationColor.toLowerCase(), opacity: 1,
+          x: left, y: top, w: width, h: height, strokeWidth: 2,
+          text: '区域标注', points: []
+        });
+      } else {
+        interaction = null;
+        return;
+      }
+    }
+    if (interaction.type === 'ink') {
+      interaction.points.push(point);
+      if (interaction.points.length > 1) {
+        rememberHistory();
+        annotations.push({
+          id: nextAnnotationId(), page: interaction.page, type: 'ink',
+          color: interaction.color.toLowerCase(), opacity: interaction.opacity, x: 0, y: 0, w: 1, h: 1,
+          text: '', strokeWidth: interaction.width, points: interaction.points
+        });
+      }
+    }
+    interaction = null;
+    markAnnotationsChanged();
+    renderAllAnnotations(annotations[annotations.length - 1]);
+  });
+  layer.addEventListener('pointercancel', function (event) {
+    if (activeInkPen === event.pointerId) activeInkPen = null;
+    if (fingerPan && fingerPan.id === event.pointerId) fingerPan = null;
+    if (penEraser && penEraser.pointerId === event.pointerId) penEraser = null;
+    if (!interaction || interaction.pointerId !== event.pointerId) return;
+    if (interaction && interaction.previewNode && interaction.previewNode.parentNode) {
+      interaction.previewNode.parentNode.removeChild(interaction.previewNode);
+    }
+    interaction = null;
+  });
+  layer.addEventListener('contextmenu', function (event) {
+    var page = Number(layer.dataset.page);
+    if (showAnnotationContextMenuAtPoint(page, event.clientX, event.clientY)) {
+      event.preventDefault();
+      event.stopPropagation();
+    }
+  });
+}
+
+// Navigate to a PDF destination that is a raw PDF.js dest array (not serialized).
+// This preserves internal page-ref objects that would lose their type through
+// JSON.stringify → JSON.parse round-trips.
+async function navigateToPdfDestinationObj(destArray) {
+  if (!documentHandle || !destArray) return;
+  try {
+    // If it's a named destination string, resolve it first
+    if (typeof destArray === 'string') {
+      destArray = await documentHandle.getDestination(destArray);
+    }
+    if (!destArray || !destArray[0]) return;
+    var pageIndex = await documentHandle.getPageIndex(destArray[0]);
+    var targetPage = pageIndex + 1;
+    // Ensure the target page shell exists and is rendered
+    var targetShell = pagesHost.querySelector('.page-shell[data-page="' + targetPage + '"]');
+    if (!targetShell) {
+      await window.renderPage(targetPage);
+      targetShell = pagesHost.querySelector('.page-shell[data-page="' + targetPage + '"]');
+    }
+    if (!targetShell) return;
+    await renderPageShell(targetShell, renderEpoch);
+    // Scroll to the target page, accounting for Y offset if present
+    var shellRect = targetShell.getBoundingClientRect();
+    var viewportRect = viewportHost.getBoundingClientRect();
+    var scrollToY = viewportHost.scrollTop + shellRect.top - viewportRect.top;
+    // destArray[3] is the y-coordinate in PDF space (bottom-up)
+    if (typeof destArray[3] === 'number') {
+      try {
+        var page = await documentHandle.getPage(targetPage);
+        var defaultViewport = page.getViewport({ scale: 1 });
+        var yOffset = (defaultViewport.height - destArray[3]) * zoomScale;
+        scrollToY += yOffset;
+      } catch (pageErr) { /* ignore */ }
+    }
+    viewportHost.scrollTo({ top: scrollToY, behavior: 'smooth' });
+  } catch (e) {
+    console.warn('navigateToPdfDestinationObj failed', e);
+  }
+}
+
+// Fallback: manually render link annotations when pdfjsLib.AnnotationLayer
+// is unavailable or fails. Only handles Link subtype with URL destinations.
+function renderLinkAnnotations(container, annotations, viewport) {
+  if (!annotations || annotations.length === 0) return;
+  annotations.forEach(function (annot) {
+    if (!annot || annot.subtype !== 'Link') return;
+    if (!annot.rect || annot.rect.length !== 4) return;
+    var rect = viewport.convertToViewportRectangle(annot.rect);
+    var x = Math.min(rect[0], rect[2]);
+    var y = Math.min(rect[1], rect[3]);
+    var width = Math.abs(rect[2] - rect[0]);
+    var height = Math.abs(rect[3] - rect[1]);
+    if (width < 1 || height < 1) return;
+    var link = document.createElement('a');
+    link.className = 'pdf-link-annotation';
+    link.style.position = 'absolute';
+    link.style.left = x + 'px';
+    link.style.top = y + 'px';
+    link.style.width = width + 'px';
+    link.style.height = height + 'px';
+    link.style.cursor = 'pointer';
+    // Determine link destination
+    var dest = annot.dest || null;
+    // Some PDF links store destination in action.dest (GoTo actions)
+    if (!dest && annot.action) {
+      if (annot.action.type === 'GoTo' && annot.action.dest) {
+        dest = annot.action.dest;
+      } else if (annot.action.type === 'GoToR' && annot.action.url) {
+        // Remote GoTo — treat as external URL
+        annot.url = annot.action.url;
+      } else if (annot.action.type === 'URI' && annot.action.uri) {
+        annot.url = annot.action.uri;
+      }
+    }
+    if (annot.url) {
+      if (!/^https?:\/\//i.test(annot.url)) return;
+      link.href = annot.url;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+    } else if (dest) {
+      // Internal destination — store the raw dest object directly on the element.
+      // Do NOT serialize via dataset because PDF.js dest arrays contain internal
+      // page-ref objects that lose their type through JSON round-trips.
+      link._citeoraDest = dest;
+    } else if (annot.action) {
+      link.dataset.action = JSON.stringify(annot.action);
+    }
+    link.addEventListener('click', function (event) {
+      // Prevent default for internal destinations so the browser doesn't try
+      // to navigate to a hash fragment. Actual navigation is handled by the
+      // delegated click handler on pagesHost (capture phase).
+      if (link._citeoraDest || link.dataset.action) {
+        event.preventDefault();
+      }
+    });
+    container.appendChild(link);
+  });
+}
+
+async function renderPageShellCore(shell, epoch) {
+  if (!documentHandle || epoch !== renderEpoch) return;
+  var pageNumber = Number(shell.dataset.page);
+  var page = await documentHandle.getPage(pageNumber);
+  if (epoch !== renderEpoch) return;
+  var scale = await effectiveScale(page);
+  if (epoch !== renderEpoch || !shell.isConnected) return;
+  // A rapid sequence of page jumps can finish loading the old pages long
+  // after they have left the viewport. Don't allocate canvases for them.
+  if (priorityEpoch !== epoch && pageNumber !== currentPage && distantPage(shell)) return false;
+  shell._pdfPage = page;
+  mountedPages.add(shell);
+  var viewport = page.getViewport({ scale: scale });
+  var pixelRatio = Math.min(2, window.devicePixelRatio || 1);
+  // Large zoom values combined with a high-DPI screen can otherwise create
+  // canvases with tens of millions of pixels. Keep the CSS size unchanged,
+  // but cap the backing-store budget so scrolling and annotation input stay
+  // responsive under memory pressure.
+  var cssPixelCount = Math.max(1, viewport.width * viewport.height);
+  var maxCanvasPixels = 8000000;
+  if (cssPixelCount * pixelRatio * pixelRatio > maxCanvasPixels) {
+    pixelRatio = Math.sqrt(maxCanvasPixels / cssPixelCount);
+  }
+  pixelRatio = Math.min(pixelRatio, 8192 / Math.max(1, viewport.width, viewport.height));
+  var canvas = shell.querySelector('canvas');
+  var context = canvas.getContext('2d');
+  canvas.width = Math.max(1, Math.floor(viewport.width * pixelRatio));
+  canvas.height = Math.max(1, Math.floor(viewport.height * pixelRatio));
+  canvas.style.width = Math.floor(viewport.width) + 'px';
+  canvas.style.height = Math.floor(viewport.height) + 'px';
+  shell.style.width = Math.floor(viewport.width) + 'px';
+  shell.style.height = Math.floor(viewport.height) + 'px';
+  var renderOptions = {
+    canvasContext: context,
+    viewport: viewport,
+    transform: pixelRatio === 1 ? null : [pixelRatio, 0, 0, pixelRatio, 0, 0]
+  };
+  if (readerTheme) {
+    renderOptions.pageColors = {
+      background: readerTheme.background,
+      foreground: readerTheme.foreground
+    };
+  }
+  shell._renderTask = page.render(renderOptions);
+  try { await shell._renderTask.promise; }
+  finally { shell._renderTask = null; }
+  if (epoch !== renderEpoch) return;
+  // Uncover the page once the visible canvases have pixels. Keep native
+  // editing gated on the complete selection and annotation layers below.
+  if (shell._canvasReady) shell._canvasReady();
+  var textLayer = shell.querySelector('.text-layer');
+  textLayer.innerHTML = '';
+  shell._citeoraTextModel = null;
+  textLayer.style.width = Math.floor(viewport.width) + 'px';
+  textLayer.style.height = Math.floor(viewport.height) + 'px';
+  textLayer.style.setProperty('--scale-factor', String(scale));
+  var textContent = null;
+  var textDivs = [];
+  try {
+    textContent = await page.getTextContent();
+    var textTask = pdfjsLib.renderTextLayer({
+      textContentSource: textContent,
+      textContent: textContent,
+      container: textLayer,
+      viewport: viewport,
+      textDivs: textDivs
+    });
+    if (textTask && textTask.promise) await textTask.promise;
+  } catch (textError) {
+    console.warn('Text layer rendering failed', textError);
+  }
+  if (epoch !== renderEpoch) return;
+  // Render PDF built-in annotations (links, form fields, etc.)
+  var pdfAnnotationLayer = shell.querySelector('.pdf-annotation-layer');
+  if (pdfAnnotationLayer) {
+    pdfAnnotationLayer.innerHTML = '';
+    try {
+      var pdfAnnotations = await page.getAnnotations();
+      // Use our own link renderer instead of pdfjsLib.AnnotationLayer because:
+      // 1. AnnotationLayer requires a linkService for internal navigation
+      // 2. Our renderer preserves raw dest objects (no JSON round-trip)
+      // 3. Our renderer integrates with the delegated click handler
+      renderLinkAnnotations(pdfAnnotationLayer, pdfAnnotations, viewport);
+    } catch (annotationError) {
+      console.warn('PDF annotation rendering failed', annotationError);
+    }
+  }
+  if (epoch !== renderEpoch) return;
+  CiteoraPdfSelection.buildPageModel(shell, pageNumber - 1, viewport, textContent, textDivs);
+  renderAnnotations(shell);
+  renderSearchHighlights(shell);
+}
+
+function renderPageShell(shell, epoch) {
+  if (!shell || !documentHandle || epoch !== renderEpoch) return Promise.resolve();
+  if (shell.dataset.renderedEpoch === String(epoch)) return Promise.resolve();
+  if (shell._citeoraRenderPromise && shell._citeoraRenderEpoch === epoch) {
+    return shell._citeoraRenderPromise;
+  }
+  shell._citeoraRenderEpoch = epoch;
+  shell._citeoraRenderPromise = renderPageShellCore(shell, epoch).then(function (painted) {
+    if (painted !== false && epoch === renderEpoch && shell.isConnected) {
+      shell.dataset.renderedEpoch = String(epoch);
+    }
+  }).catch(function (error) {
+    if (epoch === renderEpoch) console.warn('PDF page rendering failed', error);
+  }).finally(function () {
+    shell._citeoraRenderPromise = null;
+    if (epoch === renderEpoch && shell._pdfPage) schedulePageCleanup();
+  });
+  return shell._citeoraRenderPromise;
+}
+
+function sizePagePlaceholder(shell, viewport) {
+  var width = Math.max(1, Math.floor(viewport.width));
+  var height = Math.max(1, Math.floor(viewport.height));
+  shell.style.width = width + 'px';
+  shell.style.height = height + 'px';
+  var canvas = shell.querySelector('canvas');
+  canvas.width = 1;
+  canvas.height = 1;
+  canvas.style.width = width + 'px';
+  canvas.style.height = height + 'px';
+  var textLayer = shell.querySelector('.text-layer');
+  textLayer.style.width = width + 'px';
+  textLayer.style.height = height + 'px';
+}
+
+function disconnectPageObserver() {
+  if (pageObserver) pageObserver.disconnect();
+  if (prefetchObserver) prefetchObserver.disconnect();
+  clearTimeout(prefetchTimer);
+  prefetchTimer = 0;
+  prefetchObserver = null;
+  pageObserver = null;
+}
+
+function ensureNearbyPagesRendered(epoch) {
+  if (!documentHandle || epoch !== renderEpoch || priorityEpoch === epoch) return;
+  // The observer already queues the visible region. A second synchronous
+  // scan on every scroll frame forced layout for all placeholder pages.
+  if ('IntersectionObserver' in window) return;
+  var hostRect = viewportHost.getBoundingClientRect();
+  var preloadDistance = Math.max(600, viewportHost.clientHeight * 0.75);
+  Array.from(pagesHost.querySelectorAll('.page-shell')).forEach(function (shell) {
+    if (shell.dataset.renderedEpoch === String(epoch)) return;
+    var rect = shell.getBoundingClientRect();
+    if (rect.bottom >= hostRect.top - preloadDistance &&
+        rect.top <= hostRect.bottom + preloadDistance) {
+      renderPageShell(shell, epoch);
+    }
+  });
+}
+
+function distantPage(shell) {
+  var host = viewportHost.getBoundingClientRect();
+  var retain = Math.max(1000, viewportHost.clientHeight * 1.5);
+  var rect = shell.getBoundingClientRect();
+  return rect.bottom < host.top - retain || rect.top > host.bottom + retain;
+}
+
+function dropPagePixels(shell) {
+  if (shell._renderTask) shell._renderTask.cancel();
+  if (shell._pdfPage) shell._pdfPage.cleanup();
+  shell._pdfPage = null;
+  mountedPages.delete(shell);
+  var canvas = shell.querySelector('canvas');
+  if (canvas) canvas.width = canvas.height = 1;
+}
+
+function discardRenderedPages() {
+  if (prunePagesFrame) cancelAnimationFrame(prunePagesFrame);
+  prunePagesFrame = 0;
+  mountedPages.forEach(dropPagePixels);
+}
+
+function schedulePageCleanup() {
+  if (prunePagesFrame || !mountedPages.size) return;
+  prunePagesFrame = requestAnimationFrame(function () {
+    prunePagesFrame = 0;
+    releaseDistantPages(renderEpoch);
+  });
+}
+
+function releaseDistantPages(epoch) {
+  if (!documentHandle || epoch !== renderEpoch) return;
+  mountedPages.forEach(function (shell) {
+    if (shell._citeoraRenderPromise || !distantPage(shell)) return;
+    var annotationLayer = shell.querySelector('.annotation-layer');
+    if (annotationLayer && annotationLayer.querySelector('[contenteditable="true"]')) return;
+    if (annotationLayer) annotationLayer.innerHTML = '';
+    shell._annotationNodes = null;
+    delete shell.dataset.annotationMounted;
+    dropPagePixels(shell);
+    var textLayer = shell.querySelector('.text-layer');
+    textLayer.innerHTML = '';
+    var pdfAnnotationLayer = shell.querySelector('.pdf-annotation-layer');
+    if (pdfAnnotationLayer) pdfAnnotationLayer.innerHTML = '';
+    var searchLayer = shell.querySelector('.search-highlight-layer');
+    if (searchLayer) searchLayer.innerHTML = '';
+    shell._citeoraTextModel = null;
+    delete shell.dataset.renderedEpoch;
+  });
+}
+
+function observePageShells(epoch) {
+  disconnectPageObserver();
+  if (!('IntersectionObserver' in window)) {
+    ensureNearbyPagesRendered(epoch);
+    return;
+  }
+  pageObserver = new IntersectionObserver(function (entries) {
+    entries.forEach(function (entry) {
+      if (entry.isIntersecting) renderPageShell(entry.target, epoch);
+    });
+  }, { root: viewportHost });
+  // A large high-DPI canvas competes with pointer feedback. Keep visible
+  // pages immediate, but paint at most one speculative neighbour at a time.
+  var waiting = new Set();
+  var running = false;
+  function schedulePrefetch() {
+    if (epoch !== renderEpoch || running || prefetchTimer || !waiting.size) return;
+    prefetchTimer = setTimeout(function () {
+      prefetchTimer = 0;
+      if (epoch !== renderEpoch || !documentHandle || !waiting.size) return;
+      if (selectionPointerActive || interaction || pinchGesture || pagesHost._finishAreaDrag ||
+          documentRenderTimer) {
+        schedulePrefetch();
+        return;
+      }
+      var shell = waiting.values().next().value;
+      waiting.delete(shell);
+      running = true;
+      renderPageShell(shell, epoch).finally(function () {
+        running = false;
+        schedulePrefetch();
+      });
+    }, 220);
+  }
+  prefetchObserver = new IntersectionObserver(function (entries) {
+    if (epoch !== renderEpoch) return;
+    entries.forEach(function (entry) {
+      if (entry.isIntersecting && entry.target.dataset.renderedEpoch !== String(epoch)) waiting.add(entry.target);
+      else waiting.delete(entry.target);
+    });
+    schedulePrefetch();
+  }, {
+    root: viewportHost,
+    rootMargin: '700px 0px'
+  });
+  Array.from(pagesHost.querySelectorAll('.page-shell')).forEach(function (shell) {
+    pageObserver.observe(shell);
+    prefetchObserver.observe(shell);
+  });
+}
+
+function scheduleDocumentRender(delay) {
+  clearTimeout(documentRenderTimer);
+  documentRenderTimer = setTimeout(function () {
+    documentRenderTimer = 0;
+    if (documentHandle) renderDocument();
+  }, typeof delay === 'number' ? delay : 90);
+}
+
+function retainReadingAnchor() {
+  if (pendingZoomAnchor || !documentHandle || fitMode !== 'width') return;
+  var shell = pagesHost.querySelector('.page-shell[data-page="' + currentPage + '"]');
+  if (!shell) return;
+  var rect = shell.getBoundingClientRect();
+  if (!rect.height || rect.top >= viewportHost.clientHeight || rect.bottom <= 0) return;
+  // Preserve the visible page offset, including when a fold or mark
+  // sidebar changes the fit scale. Explicit pinch anchors take priority.
+  pendingZoomAnchor = {
+    page: currentPage, xRatio: 0, yRatio: clamp(-rect.top / rect.height, 0, 1),
+    clientX: Math.max(0, rect.left), clientY: Math.max(0, rect.top)
+  };
+}
+
+function renderDocument() {
+  if (typeof scrollTimer !== 'undefined') clearTimeout(scrollTimer);
+  if (typeof documentRenderTimer !== 'undefined' && documentRenderTimer) {
+    clearTimeout(documentRenderTimer);
+    documentRenderTimer = 0;
+  }
+  var work = paintDocument();
+  // A resize can supersede the initial render while a page is loading.
+  // Only the most recent draw of this document can establish readiness.
+  if (!window.__pdfReady) firstDraw = work;
+  return work;
+}
+
+async function paintDocument() {
+  if (!documentHandle) return;
+  if (pagesHost._finishAreaDrag) pagesHost._finishAreaDrag();
+  cancelSelectionFrame();
+  clearSelectionPreviews();
+  fingerPan = activeInkPen = penEraser = interaction = null;
+  selectionPointerActive = false;
+  pendingTextSelection = null;
+  closeNoteEditor(true);
+  hideSelectionColorMenu();
+  disconnectPageObserver();
+  var zoomAnchor = pendingZoomAnchor;
+  pendingZoomAnchor = null;
+  if (zoomAnchor) {
+    currentPage = clamp(Number(zoomAnchor.page) || currentPage, 1, documentHandle.numPages);
+  }
+  var epoch = ++renderEpoch;
+  priorityEpoch = epoch;
+  discardRenderedPages();
+  pagesHost.innerHTML = '';
+  pagesHost.className = viewMode === 'spread' ? 'spread' : '';
+  var referencePage = await documentHandle.getPage(clamp(currentPage, 1, documentHandle.numPages));
+  if (epoch !== renderEpoch) return;
+  var referenceScale = await effectiveScale(referencePage);
+  if (epoch !== renderEpoch) return;
+  var placeholderViewport = referencePage.getViewport({ scale: referenceScale });
+  var fragment = document.createDocumentFragment();
+  for (var pageNumber = 1; pageNumber <= documentHandle.numPages; pageNumber++) {
+    var shell = makePageShell(pageNumber);
+    sizePagePlaceholder(shell, placeholderViewport);
+    fragment.appendChild(shell);
+  }
+  pagesHost.appendChild(fragment);
+  var target = pagesHost.querySelector('[data-page="' + currentPage + '"]');
+  if (target) {
+    // Rebuilding page shells must not animate through every intermediate
+    // placeholder, otherwise the observer starts rendering pages that the
+    // user never intended to visit.
+    var previousScrollBehavior = viewportHost.style.scrollBehavior;
+    viewportHost.style.scrollBehavior = 'auto';
+    target.scrollIntoView({ container: 'nearest', block: 'start' });
+    if (zoomAnchor) restoreZoomAnchor(target, zoomAnchor);
+    viewportHost.style.scrollBehavior = previousScrollBehavior;
+  }
+  var priorityShells = target ? [target] : [];
+  if (viewMode === 'spread') {
+    var pairedPage = currentPage % 2 === 0 ? currentPage - 1 : currentPage + 1;
+    if (pairedPage >= 1 && pairedPage <= documentHandle.numPages) {
+      var pairedShell = pagesHost.querySelector('[data-page="' + pairedPage + '"]');
+      if (pairedShell) priorityShells.push(pairedShell);
+    }
+  }
+  var outstanding = priorityShells.length;
+  await Promise.all(priorityShells.map(function (priorityShell) {
+    priorityShell._canvasReady = function () {
+      priorityShell._canvasReady = null;
+      if (epoch === renderEpoch && --outstanding === 0) statusHost.style.display = 'none';
+    };
+    return renderPageShell(priorityShell, epoch);
+  }));
+  if (epoch !== renderEpoch) return;
+  priorityEpoch = -1;
+  // renderPageShell isolates speculative page failures. A failed initial
+  // visible page must instead reach the reader's explicit retry path.
+  if (!window.__pdfReady && (!target || priorityShells.some(function (item) {
+    return item.dataset.renderedEpoch !== String(epoch);
+  }))) return false;
+  if (zoomAnchor && target) {
+    var finalScrollBehavior = viewportHost.style.scrollBehavior;
+    viewportHost.style.scrollBehavior = 'auto';
+    restoreZoomAnchor(target, zoomAnchor);
+    viewportHost.style.scrollBehavior = finalScrollBehavior;
+  }
+  statusHost.style.display = 'none';
+  setTimeout(function () {
+    if (epoch !== renderEpoch || !documentHandle) return;
+    observePageShells(epoch);
+  }, 0);
+  if (pinchTransitionOverlay) {
+    window.requestAnimationFrame(removePinchTransitionOverlay);
+  }
+  return true;
+}
+
+function releasePdfResources(clearAnnotations) {
+  if (pagesHost._finishAreaDrag) pagesHost._finishAreaDrag();
+  cancelSelectionFrame();
+  clearSelectionPreviews();
+  resetTranslationRange();
+  if (activeNoteId !== '') closeNoteEditor(false);
+  editingAnnotationId = '';
+  pendingZoomAnchor = pinchGesture = null;
+  hideSelectionColorMenu();
+  copyRequest = '';
+  translateRequest = '';
+  selectionPointerActive = false;
+  fingerPan = activeInkPen = penEraser = null;
+  window.__toolExited = false;
+  if (clearAnnotations) annotationTool = 'select';
+  transferGeneration++;
+  firstDraw = null;
+  priorityEpoch = -1;
+  clearTimeout(documentRenderTimer);
+  documentRenderTimer = 0;
+  clearTimeout(scrollTimer);
+  scrollTimer = 0;
+  clearTimeout(resizeTimer);
+  resizeTimer = 0;
+  removePinchTransitionOverlay();
+  disconnectPageObserver();
+  resetSidebarState();
+  renderEpoch++;
+  discardRenderedPages();
+  transferBytes = null;
+  transferOffset = 0;
+  transferChunkIndex = 0;
+  if (documentLoadingTask) {
+    try {
+      var loadingDestroy = documentLoadingTask.destroy();
+      if (loadingDestroy && loadingDestroy.catch) loadingDestroy.catch(function () {});
+    } catch (loadingError) {}
+    documentLoadingTask = null;
+  }
+  if (documentHandle) {
+    var oldDocument = documentHandle;
+    documentHandle = null;
+    try {
+      var documentDestroy = oldDocument.destroy();
+      if (documentDestroy && documentDestroy.catch) documentDestroy.catch(function () {});
+    } catch (documentError) {}
+  }
+  pagesHost.innerHTML = '';
+  currentPage = 1;
+  clearAnnotationSelection();
+  _clickedPdfLink = null;
+  pendingTextSelection = null;
+  interaction = null;
+  searchState.query = '';
+  searchState.matches = [];
+  searchState.currentMatch = -1;
+  searchState.active = false;
+  searchState.generation++;
+  searchState.searching = false;
+  searchState.scannedPages = 0;
+  searchState.totalPages = 0;
+  searchState.truncated = false;
+  searchState.matchIndex = Object.create(null);
+  if (clearAnnotations) {
+    annotationSession = 0;
+    annotations = [];
+    indexedAnnotations = historyBaseline = null;
+    originalLegacySnapshot = migratedLegacySnapshot = lastLegacyExport = '';
+    legacyPositions.clear();
+    undoStack = [];
+    redoStack = [];
+  }
+}
+
+window.closeReaderSession = function (id) {
+  if (!id || id !== annotationSession) return '{}';
+  if (pagesHost._finishAreaDrag) pagesHost._finishAreaDrag();
+  if (activeNoteId !== '') closeNoteEditor(true);
+  var json = window.exportAnnotations();
+  // A late page model can finish conversion after the last edit. Hand
+  // the final form to the bridge without treating a read as a write.
+  if (lastLegacyExport && json !== lastLegacyExport && json !== originalLegacySnapshot) annotationRevision++;
+  var snapshot = JSON.stringify({
+    id: id, page: currentPage, revision: annotationRevision, json: json,
+    zoomScale: zoomScale, viewMode: viewMode, fitMode: fitMode, sidebarMode: sidebarMode
+  });
+  window.releasePdfDocument();
+  return snapshot;
+};
+
+window.releasePdfDocument = function () {
+  releasePdfResources(true);
+  statusHost.style.display = 'flex';
+  statusHost.textContent = viewerMessages.released;
+  return 'released';
+};
+
+// Electron delivers one complete local ArrayBuffer. Never send PDF bytes to a URL.
+window.openPdfBytes = async function (data, page) {
+  currentPage = Math.max(1, Math.trunc(Number(page)) || 1);
+  transferBytes = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+  transferOffset = transferBytes.length;
+  window.__pdfReady = false;
+  window.__pdfParseError = null;
+  return window.finishPdfTransfer();
+};
+
+window.finishPdfTransfer = async function (signal) {
+  var generation = transferGeneration;
+  var session = annotationSession;
+  try {
+    statusHost.textContent = viewerMessages.parsing;
+    // Initialize dark mode detection before rendering
+    isDarkTheme = window.matchMedia('(prefers-color-scheme: dark)').matches;
+    if (!transferBytes || transferOffset !== transferBytes.length) {
+      throw new Error(viewerMessages.incomplete);
+    }
+    var bytes = transferBytes;
+    transferBytes = null;
+    transferOffset = 0;
+    transferChunkIndex = 0;
+    // Keep the optional PDF.js resources version-matched with the bundled
+    // 2.16.105 runtime. Without these paths, PDFs that rely on predefined
+    // CID CMaps (common in CJK documents) or non-embedded standard fonts
+    // can render with missing, substituted, or incorrectly mapped glyphs.
+    var loadingTask = pdfjsLib.getDocument({
+      data: bytes,
+      isEvalSupported: false,
+      enableXfa: false,
+      cMapUrl: 'cmaps/',
+      cMapPacked: true,
+      standardFontDataUrl: 'standard_fonts/',
+      useSystemFonts: true
+    });
+    documentLoadingTask = loadingTask;
+    var loadedDocument = await loadingTask.promise;
+    if (generation !== transferGeneration) {
+      try { await loadedDocument.destroy(); } catch (destroyError) {}
+      return 'cancelled';
+    }
+    documentLoadingTask = null;
+    documentHandle = loadedDocument;
+    currentPage = clamp(currentPage, 1, documentHandle.numPages);
+    // Edge tap zones depend only on the document handle, not the render,
+    // so they must appear even while the first pages are still painting.
+    updateEdgeZones();
+    var draw = renderDocument();
+    while (true) {
+      var painted = await draw;
+      if (generation !== transferGeneration) return 'cancelled';
+      if (draw === firstDraw) break;
+      draw = firstDraw;
+    }
+    if (!painted) throw new Error('PDF page rendering failed');
+    window.__pdfReady = true;
+    window.__pdfParseError = null;
+    showPageIndicator();
+    if (searchState.active && searchState.query) {
+      startFullDocumentSearch(searchState.query);
+    }
+    return String(documentHandle.numPages);
+  } catch (error) {
+    if (generation !== transferGeneration) return 'cancelled';
+    documentLoadingTask = null;
+    statusHost.style.display = 'flex';
+    statusHost.textContent = viewerMessages.loadFailed + (error && error.message ? error.message : String(error));
+    window.__pdfReady = false;
+    window.__pdfParseError = (error && error.message ? error.message : String(error));
+    return 'failed';
+  } finally {
+    if (generation === transferGeneration) {
+      firstDraw = null;
+      try {
+        if (window.CiteoraAnnotations && signal) window.CiteoraAnnotations.documentReady(session, signal);
+      } catch (_) { /* Older readers confirm readiness by polling. */ }
+    }
+  }
+};
+
+window.beginTextExtraction = async function () {
+  var source = documentHandle;
+  var generation = transferGeneration;
+  window.__textReady = false;
+  window.__textError = null;
+  window.__pdfText = '';
+  try {
+    if (!documentHandle) throw new Error('no document');
+    var out = '';
+    // Give the visible text layer, pointer input and sidebar priority.
+    await new Promise(function (resolve) { setTimeout(resolve, 350); });
+    for (var i = 1; i <= source.numPages; i++) {
+      if (source !== documentHandle || generation !== transferGeneration) return;
+      if (i % 3 === 0) {
+        await new Promise(function (resolve) { setTimeout(resolve, 16); });
+        if (source !== documentHandle || generation !== transferGeneration) return;
+      }
+      var page = await source.getPage(i);
+      if (source !== documentHandle || generation !== transferGeneration) return;
+      var tc = await page.getTextContent();
+      if (source !== documentHandle || generation !== transferGeneration) return;
+      var lastY = null;
+      var lines = [];
+      var line = '';
+      for (var j = 0; j < tc.items.length; j++) {
+        var it = tc.items[j];
+        if (!it.str) continue;
+        var y = it.transform ? it.transform[5] : 0;
+        if (lastY !== null && Math.abs(y - lastY) > 2) {
+          lines.push(line);
+          line = '';
+        }
+        line += it.str;
+        lastY = y;
+      }
+      if (line) lines.push(line);
+      // A leading form feed marks each physical PDF page, including a
+      // blank page. A form feed inside an individual glyph is not a break.
+      out += '\f' + lines.join('\n').replace(/\f/g, ' ') + '\n\n';
+      if (out.length > 40000) break;
+    }
+    window.__pdfText = out.substring(0, 40000);
+    window.__textReady = true;
+  } catch (e) {
+    if (source !== documentHandle || generation !== transferGeneration) return;
+    window.__textError = String(e && e.message || e);
+    window.__textReady = true;
+  }
+};
+
+window.configureReader = function (mode, scale, fit) {
+  viewMode = mode === 'spread' ? 'spread' : 'continuous';
+  zoomScale = clamp(Number(scale) || 1, 0.25, 4);
+  fitMode = fit === 'width' || fit === 'page' ? fit : 'custom';
+  return 'configured';
+};
+
+window.renderPage = async function (pageNumber) {
+  if (documentHandle) currentPage = clamp(Number(pageNumber) || 1, 1, documentHandle.numPages);
+  else currentPage = Math.max(1, Number(pageNumber) || 1);
+  if (!documentHandle) return 'pending';
+  // The explicit destination supersedes a queued resize/fit anchor.
+  // A smooth trip past intervening pages can otherwise publish an
+  // intermediate page over this request and start a second redraw.
+  clearTimeout(scrollTimer);
+  pendingZoomAnchor = null;
+  if (documentRenderTimer) {
+    updateSidebarHighlights();
+    showPageIndicator();
+    await renderDocument();
+    return String(currentPage);
+  }
+  var target = pagesHost.querySelector('[data-page="' + currentPage + '"]');
+  if (target) {
+    target.scrollIntoView({ container: 'nearest', block: 'start' });
+    // Update position-driven UI before awaiting the canvas render: a slow
+    // or wedged render must not delay the page indicator or sidebar sync.
+    updateSidebarHighlights();
+    showPageIndicator();
+    var painting = renderPageShell(target, renderEpoch);
+    if (viewMode === 'spread') {
+      var pair = currentPage % 2 === 0 ? currentPage - 1 : currentPage + 1;
+      renderPageShell(pagesHost.querySelector('[data-page="' + pair + '"]'), renderEpoch);
+    }
+    ensureNearbyPagesRendered(renderEpoch);
+    await painting;
+  } else {
+    updateSidebarHighlights();
+    showPageIndicator();
+  }
+  return String(currentPage);
+};
+
+window.setZoom = function (scale) {
+  zoomScale = clamp(Number(scale) || 1, 0.25, 4);
+  fitMode = 'custom';
+  if (documentHandle) scheduleDocumentRender(32);
+  return String(zoomScale);
+};
+
+window.fitWidth = function (mode) {
+  fitMode = mode === 'page' ? 'page' : 'width';
+  if (documentHandle) scheduleDocumentRender(16);
+  return String(zoomScale);
+};
+
+window.setViewMode = async function (mode) {
+  viewMode = mode === 'spread' ? 'spread' : 'continuous';
+  if (documentHandle) await renderDocument();
+  return viewMode;
+};
+
+window.setAnnotationTool = function (tool, color, text) {
+  window.__toolExited = false;
+  hideSelectionColorMenu();
+  cancelAnnotationInteractionForPinch();
+  activeInkPen = fingerPan = penEraser = null;
+  pendingTextSelection = null;
+  selectionPointerActive = false;
+  annotationTool = annotationsReadOnly ? 'select' : (tool || 'select');
+  annotationColor = color || annotationColor;
+  annotationText = text || '文字批注';
+  // Entering continuous mode affects only future selection gestures.
+  pendingAnnotationMode = null;
+  updateEdgeZones();
+  renderAllAnnotations('tool');
+  return annotationTool;
+};
+
+window.setToolColor = function (color) {
+  annotationColor = color || annotationColor;
+};
+
+window.setInkSettings = function (penOnly, width, opacity) {
+  inkPenOnly = !!penOnly;
+  inkWidth = clamp(Number(width) || 5, 1, 10);
+  inkOpacity = clamp(Number(opacity) || 1, 0.1, 1);
+};
+
+window.setReaderTheme = async function (themeId, background, foreground) {
+  if (!themeId || themeId === 'original') {
+    readerTheme = null;
+    document.documentElement.style.setProperty('--reader-page-background', '#ffffff');
+    document.documentElement.style.setProperty('--reader-surround-background', '#e7e8ea');
+  } else {
+    readerTheme = {
+      id: String(themeId),
+      background: String(background || '#ECEFF4'),
+      foreground: String(foreground || '#3B4252')
+    };
+    document.documentElement.style.setProperty('--reader-page-background', readerTheme.background);
+    /* Reading themes recolor the paper only. The workspace surrounding the
+       pages remains neutral, matching Zotero Reader and preserving page
+       boundaries in continuous/spread layouts. */
+    document.documentElement.style.setProperty('--reader-surround-background', '#e7e8ea');
+  }
+  if (documentHandle) await renderDocument();
+  return readerTheme ? readerTheme.id : 'original';
+};
+
+var originalLegacySnapshot = '';
+var migratedLegacySnapshot = '';
+var lastLegacyExport = '';
+var legacyPositions = new Map();
+var annotationsReadOnly = false;
+function validGeometry(entries, keys) {
+  if (entries === undefined) return true;
+  return Array.isArray(entries) && entries.every(function (entry) {
+    return entry && typeof entry === 'object' && !Array.isArray(entry) && keys.every(function (key) {
+      var value = entry[key];
+      if (typeof value !== 'number' && !(typeof value === 'string' && value.trim())) return false;
+      return Number.isFinite(Number(value)) && Math.abs(Number(value)) <= Number.MAX_SAFE_INTEGER;
+    });
+  });
+}
+function validPage(value, first) {
+  return (typeof value === 'number' || (typeof value === 'string' && value.trim())) &&
+    Number.isSafeInteger(Number(value)) && Number(value) >= first;
+}
+function validPositions(item) {
+  if (item.type === 'ink' && (!validPage(item.page, 1) || !item.points || item.points.length < 2 ||
+      item.points.some(function (point) {
+        return point.x < 0 || point.x > 1 || point.y < 0 || point.y > 1;
+      }))) return false;
+  var textMark = item.type === 'textHighlight' || item.type === 'underline' || item.type === 'strikeout';
+  var box = item.type === 'area';
+  var anchored = box || item.type === 'note' || item.type === 'text';
+  var needsPage = textMark || anchored || item.type === 'ink';
+  if (item.positions !== undefined &&
+      (!Array.isArray(item.positions) || (needsPage && !item.positions.length))) return false;
+  var positions = item.positions ? item.positions.slice() : [];
+  if (item.position !== undefined) positions.push(item.position);
+  if (anchored) {
+    if (!positions.length && !validPage(item.page, 1)) return false;
+    if (!validGeometry([item], box ? ['x','y','w','h'] : ['x','y'])) return false;
+    var x = Number(item.x), y = Number(item.y);
+    if (box) {
+      var w = Number(item.w), h = Number(item.h);
+      if (w <= 0 || h <= 0 || x >= 1 || y >= 1 || x + w <= 0 || y + h <= 0) return false;
+    } else if (x < 0 || y < 0 || x >= 1 || y >= 1) return false;
+  }
+  if (textMark && !positions.length) {
+    return validPage(item.page, 1) && item.rects && item.rects.length &&
+      item.rects.every(function (rect) {
+        return Number(rect.w) > 0 && Number(rect.h) > 0 && Number(rect.x) < 1 && Number(rect.y) < 1 &&
+          Number(rect.x) + Number(rect.w) > 0 && Number(rect.y) + Number(rect.h) > 0;
+      });
+  }
+  return positions.every(function (position) {
+    if (!position || typeof position !== 'object' || Array.isArray(position)) return false;
+    if (needsPage && !validPage(position.pageIndex, 0)) return false;
+    if (position.rects === undefined) return !textMark;
+    return Array.isArray(position.rects) && (!textMark || position.rects.length > 0) &&
+      position.rects.every(function (rect) {
+        return Array.isArray(rect) && rect.length >= 4 && rect.every(Number.isFinite) &&
+          (!textMark || (rect[0] !== rect[2] && rect[1] !== rect[3]));
+      });
+  });
+}
+window.loadAnnotations = function (value, session, revision, readOnly) {
+  var ids = new Set();
+  if (!Array.isArray(value) || value.some(function (item) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return true;
+    if (typeof item.id !== 'string' && !Number.isSafeInteger(item.id)) return true;
+    var key = String(item.id).trim();
+    if (!key || ids.has(key)) return true;
+    if (!validGeometry(item.rects, ['x', 'y', 'w', 'h']) || !validGeometry(item.points, ['x', 'y'])) return true;
+    if (!validPositions(item)) return true;
+    ids.add(key);
+    return false;
+  })) throw new Error('Invalid PDF annotation data');
+  annotationSession = session || 0;
+  annotationsReadOnly = readOnly === true;
+  if (annotationsReadOnly) annotationTool = 'select';
+  clearAnnotationSelection();
+  legacyPositions.clear();
+  lastLegacyExport = '';
+  annotations = value;
+  indexedAnnotations = historyBaseline = null;
+  undoStack = [];
+  redoStack = [];
+  pendingTextSelection = null;
+  annotationRevision = revision || 0;
+  originalLegacySnapshot = migratedLegacySnapshot = '';
+  if (annotations.some(function (item) { return Array.isArray(item.rects); })) {
+    originalLegacySnapshot = snapshotAnnotations();
+    migrateLegacyAnnotations(annotations);
+    migratedLegacySnapshot = snapshotAnnotations();
+  }
+  // Initialize dark mode detection
+  isDarkTheme = window.matchMedia('(prefers-color-scheme: dark)').matches;
+  // Selection color is now fixed blue, no dynamic update
+  renderAllAnnotations();
+  return String(annotations.length);
+};
+
+window.exportAnnotations = function (forHistory) {
+  // Undo history uses display coordinates. Returning to the loaded
+  // version must also restore its original persisted representation.
+  var snapshot = snapshotAnnotations();
+  if (forHistory === true) {
+    historyBaseline = { items: annotations, count: annotations.length, json: snapshot };
+  }
+  if (snapshot === migratedLegacySnapshot) return originalLegacySnapshot;
+  // The page model is normally built after loadAnnotations. Convert a
+  // copy on actual edits so rendering and undo cannot mutate history.
+  if (originalLegacySnapshot && annotations.some(function (item) { return Array.isArray(item.rects); })) {
+    var output = JSON.parse(snapshot);
+    if (migrateLegacyAnnotations(output)) return JSON.stringify(output);
+  }
+  return snapshot;
+};
+
+window.undoAnnotation = function () {
+  if (annotationsReadOnly) return 'readonly';
+  if (activeNoteId !== '') {
+    var emptyDraft = noteEditorIsNew && !noteEditorText.value.trim();
+    closeNoteEditor(true);
+    if (emptyDraft) return 'ok';
+  }
+  if (undoStack.length === 0) return 'empty';
+  appendUndo(redoStack, snapshotAnnotations());
+  var raw = undoStack.pop();
+  try {
+    annotations = JSON.parse(raw);
+  } catch (e) {
+    undoStack.push(raw);
+    return 'error';
+  }
+  clearAnnotationSelection();
+  markAnnotationsChanged();
+  renderAllAnnotations();
+  return 'ok';
+};
+
+window.redoAnnotation = function () {
+  if (annotationsReadOnly) return 'readonly';
+  if (activeNoteId !== '') closeNoteEditor(true);
+  if (redoStack.length === 0) return 'empty';
+  appendUndo(undoStack, snapshotAnnotations());
+  var raw = redoStack.pop();
+  try {
+    annotations = JSON.parse(raw);
+  } catch (e) {
+    redoStack.push(raw);
+    return 'error';
+  }
+  clearAnnotationSelection();
+  markAnnotationsChanged();
+  renderAllAnnotations();
+  return 'ok';
+};
+
+window.deleteSelectedAnnotation = function () {
+  if (selectedAnnotationId === '') return 'empty';
+  return window.deleteAnnotationById(selectedAnnotationId);
+};
+
+function translationAnchor(captured) {
+  if (!captured || !captured.ranges.length) return null;
+  var first = captured.ranges[0];
+  var shell = pagesHost.querySelector('.page-shell[data-page="' + first.page + '"]');
+  var rect = first.rects[0];
+  if (!shell || !rect || !shell.clientWidth || !shell.clientHeight) return null;
+  var size = clamp(shell.clientWidth * 0.025, 19, 29);
+  return { id: translationId, session: annotationSession, document: documentHandle,
+    page: first.page, captured: captured,
+    top: rect.top / shell.clientHeight, bottom: first.rects[first.rects.length - 1].bottom / shell.clientHeight,
+    x: clamp(rect.right / shell.clientWidth, 0, Math.max(0, 1 - size / shell.clientWidth)),
+    y: clamp(rect.top / shell.clientHeight, 0, Math.max(0, 1 - size / shell.clientHeight)) };
+}
+
+window.revealTranslationSelection = function (id, bottomRatio) {
+  if (bottomRatio === 0) {
+    if (translationScroll && translationScroll.id === id) {
+      viewportHost.style.paddingBottom = '';
+      translationScroll = null;
+    }
+    return;
+  }
+  if (!translationEnabled || !documentHandle || selectionPointerActive || translationBlocked() ||
+      !Number.isFinite(bottomRatio) || bottomRatio <= 0 || bottomRatio >= 1) return;
+  var sel = window.getSelection();
+  trackTranslationRange(sel);
+  var rect;
+  if (translationRange && id === translationId) {
+    rect = sel.getRangeAt(0).getBoundingClientRect();
+  } else if (translationSnapshot && translationSnapshot.id === id) {
+    var snap = translationSnapshot;
+    var shell = pagesHost.querySelector('.page-shell[data-page="' + snap.page + '"]');
+    if (!shell) return;
+    var pageTop = shell.getBoundingClientRect().top;
+    rect = { top: pageTop + snap.top * shell.clientHeight, bottom: pageTop + snap.bottom * shell.clientHeight };
+  }
+  if (!rect || rect.bottom <= rect.top) return;
+  var cover = Math.ceil(viewportHost.clientHeight * bottomRatio);
+  var menuHeight = quickActions.hidden ? 0 : quickActions.getBoundingClientRect().height + 10;
+  var visible = viewportHost.clientHeight - cover - 12;
+  var top = menuHeight + 8;
+  // Leave room at the end of the last page too. For a selection taller
+  // than the available area, prioritize its first line and the action row.
+  var delta = Math.min(rect.top - top, Math.max(0, rect.bottom - visible));
+  translationScroll = { id: id, menu: !!menuHeight };
+  viewportHost.style.paddingBottom = (cover + 18) + 'px';
+  if (delta) viewportHost.scrollBy({ top: delta, behavior: 'instant' });
+  translationScroll.expectedTop = viewportHost.scrollTop;
+};
+
+// Restore only an exact range on the same document and annotation session.
+// Rebuild the native selection so Save still uses addTranslationNote's guards.
+window.resumeTranslationDraft = function (session, key, source) {
+  if (!session || session !== annotationSession || !documentHandle || annotationsReadOnly ||
+      !translationEnabled || translationBlocked() || selectionPointerActive) return 'busy';
+  if (!/^\d+:\d+-\d+:\d+$/.test(key) || !source) return 'stale';
+  var ends = key.split('-').map(function (v) { return v.split(':').map(Number); });
+  ends.sort(function (a, b) { return a[0] - b[0] || a[1] - b[1]; });
+  function chars(point) {
+    var shell = pagesHost.querySelector('.page-shell[data-page="' + (point[0] + 1) + '"]');
+    return shell && shell._citeoraTextModel && shell._citeoraTextModel.chars;
+  }
+  var a = chars(ends[0]), b = chars(ends[1]);
+  if (!a || !b) return 'pending';
+  var start = a[ends[0][1]], end = b[ends[1][1] - 1];
+  if (!start || !end || !start.node || !end.node) return 'stale';
+  var sel = window.getSelection();
+  sel.setBaseAndExtent(start.node, start.domStart, end.node, end.domEnd);
+  suppressSelectionTranslation(false);
+  var info = JSON.parse(window.getSelectionText());
+  if (info.anchorKey !== key || info.text !== source || !info.canAnnotate) {
+    sel.removeAllRanges();
+    resetTranslationRange();
+    return 'stale';
+  }
+  return JSON.stringify(info);
+};
+
+window.addTranslationNote = function (id, text, color, highlight) {
+  if (annotationsReadOnly) return 'readonly';
+  if (translationBlocked() || selectionPointerActive) return 'busy';
+  if (typeof text !== 'string' || !text.trim()) return 'empty';
+  trackTranslationRange(window.getSelection());
+  var snap = translationSnapshot;
+  if (!translationEnabled || !snap || !documentHandle || snap.document !== documentHandle ||
+      snap.session !== annotationSession || snap.id !== id) return 'stale';
+  var captured = snap.captured;
+  var tint = /^#[0-9a-f]{6}$/i.test(color) ? color.toLowerCase() : annotationColor.toLowerCase();
+  var offsets = { anchor: captured.anchor, head: captured.head };
+  var note = { schemaVersion: 2, id: nextAnnotationId(), page: snap.page, type: 'note',
+    color: tint, opacity: 1, x: snap.x, y: snap.y, w: 0, h: 0, text: text, points: [],
+    quote: captured.text, selection: offsets };
+  if (!validPositions(note)) return 'stale';
+  var additions = [];
+  if (highlight) {
+    var mark = { schemaVersion: 2, id: nextAnnotationId(), page: snap.page, type: 'textHighlight',
+      color: tint, opacity: isDarkTheme ? 0.3 : 0.4, x: 0, y: 0, w: 0, h: 0,
+      text: captured.text, points: [], selection: offsets, position: captured.positions[0] };
+    if (captured.positions.length > 1) mark.positions = captured.positions;
+    if (!validPositions(mark)) return 'stale';
+    additions.push(mark);
+  }
+  // A note and its optional highlight are a single edit, even across pages.
+  additions.push(note);
+  rememberHistory();
+  annotations.push.apply(annotations, additions);
+  resetTranslationRange();
+  pendingTextSelection = null;
+  hideSelectionColorMenu();
+  var sel = window.getSelection();
+  if (sel) sel.removeAllRanges();
+  clearSelectionPreviews();
+  clearAnnotationSelection();
+  markAnnotationsChanged();
+  renderAllAnnotations(additions);
+  return 'ok';
+};
+
+window.getSelectionText = function () {
+  var sel = window.getSelection();
+  trackTranslationRange(sel);
+  var blocked = translationBlocked();
+  if (blocked) {
+    translationSuppressed = true;
+    hideSelectionColorMenu();
+  }
+  function pageTextNode(node) {
+    var elem = node && (node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement);
+    return elem && pagesHost.contains(elem) && elem.closest('.text-layer');
+  }
+  var raw = !selectionPointerActive && translationRange &&
+    pageTextNode(sel.anchorNode) && pageTextNode(sel.focusNode) ? String(sel) : '';
+  var text = translationText(raw);
+  var truncated = raw.length > text.length;
+  if (!translationSnapshot && translationEnabled && !selectionPointerActive && !blocked &&
+      text.trim() && !truncated) {
+    translationSnapshot = translationAnchor(translationRange.captured || captureTextSelection());
+  }
+  // Anchor rect of the selection start so the native UI can float its
+  // action bar next to the highlighted text instead of screen edges.
+  var rect = null;
+  if (!selectionPointerActive && sel && sel.rangeCount > 0 && !sel.isCollapsed) {
+    var range = sel.getRangeAt(0);
+    var box = range.getBoundingClientRect();
+    if (box && (box.width > 0 || box.height > 0)) {
+      rect = { left: box.left, top: box.top, right: box.right, bottom: box.bottom };
+    } else if (range.getClientRects) {
+      var rects = range.getClientRects();
+      for (var rectIndex = 0; rectIndex < rects.length; rectIndex++) {
+        if (rects[rectIndex].width > 0 || rects[rectIndex].height > 0) {
+          rect = {
+            left: rects[rectIndex].left, top: rects[rectIndex].top,
+            right: rects[rectIndex].right, bottom: rects[rectIndex].bottom
+          };
+          break;
+        }
+      }
+    }
+  }
+  var copy = copyRequest;
+  var translate = translationEnabled && !blocked && !selectionPointerActive &&
+    translateRequest.length > 0 && translateRequest === text;
+  var menu = quickActions.hidden ? null : quickActions.getBoundingClientRect();
+  copyRequest = '';
+  translateRequest = '';
+  return JSON.stringify({ text: text, page: currentPage, rect: rect, copy: copy, translate: translate,
+    anchorKey: translationSnapshot ? [translationSnapshot.captured.anchor, translationSnapshot.captured.head]
+      .map(function (point) { return point.pageIndex + ':' + point.offset; }).sort().join('-') : '',
+    selectionId: translationId, selectionPage: translationSnapshot ? translationSnapshot.page : currentPage,
+    pointerActive: selectionPointerActive, blocked: blocked, suppress: translationSuppressed,
+    copied: translationCopied, truncated: truncated, canAnnotate: !!translationSnapshot && !annotationsReadOnly,
+    viewportW: window.innerWidth, viewportH: window.innerHeight,
+    menuRect: menu && { left: menu.left, top: menu.top, right: menu.right, bottom: menu.bottom } });
+};
+
+window.getViewerState = function (consumeSearchFocus) {
+  var searchFocusRequested = window.__requestSearchFocus === true;
+  var toolExited = window.__toolExited === true;
+  if (consumeSearchFocus !== false) window.__toolExited = false;
+  // Only the main state poll handles Ctrl/Cmd+F. Annotation checks
+  // may inspect the selection while that shortcut is still pending.
+  if (searchFocusRequested && consumeSearchFocus !== false) window.__requestSearchFocus = false;
+  return JSON.stringify({
+    page: currentPage,
+    totalPages: documentHandle ? documentHandle.numPages : 0,
+    zoomScale: zoomScale,
+    viewMode: viewMode,
+    fitMode: fitMode,
+    annotationColor: annotationColor,
+    annotationCount: annotations.length,
+    annotationRevision: annotationRevision,
+    annotationSelectionEpoch: annotationSelectionEpoch,
+    selectedAnnotationId: selectedAnnotationId,
+    sidebarMode: sidebarMode,
+    toolExited: toolExited,
+    searchFocusRequested: searchFocusRequested
+  });
+};
+
+viewportHost.addEventListener('touchstart', beginPinch, { passive: false, capture: true });
+viewportHost.addEventListener('touchmove', updatePinch, { passive: false, capture: true });
+viewportHost.addEventListener('touchend', finishPinch, { passive: false, capture: true });
+viewportHost.addEventListener('touchcancel', finishPinch, { passive: false, capture: true });
+
+viewportHost.addEventListener('scroll', function () {
+  if (translationScroll && translationScroll.menu && !quickActions.hidden &&
+      viewportHost.scrollTop === translationScroll.expectedTop && translationScroll.id === translationId) {
+    translationScroll.menu = false;
+    showSelectionActions(captureTextSelection());
+  } else {
+    hideSelectionColorMenu();
+  }
+  ensureNearbyPagesRendered(renderEpoch);
+  schedulePageCleanup();
+  clearTimeout(scrollTimer);
+  scrollTimer = setTimeout(function () {
+    var shells = Array.from(pagesHost.querySelectorAll('.page-shell'));
+    var hostTop = viewportHost.getBoundingClientRect().top + 12;
+    var bestPage = currentPage;
+    var bestDistance = Number.MAX_VALUE;
+    shells.forEach(function (shell) {
+      var distance = Math.abs(shell.getBoundingClientRect().top - hostTop);
+      if (distance < bestDistance || (distance === bestDistance && Number(shell.dataset.page) === currentPage)) {
+        bestDistance = distance;
+        bestPage = Number(shell.dataset.page);
+      }
+    });
+    currentPage = bestPage;
+    releaseDistantPages(renderEpoch);
+    updateSidebarHighlights();
+    showPageIndicator();
+  }, 80);
+});
+
+window.findAnnotationAtPoint = function (pageIndex, clientX, clientY) {
+  var targetShell = pagesHost.querySelector('.page-shell[data-page="' + Number(pageIndex) + '"]');
+  if (!targetShell) return 'null';
+  // Collect all hit annotations with their areas
+  var pageAnnotations = annotationForPage(pageIndex);
+  var shellRect = null;
+  var hits = [];
+  for (var ai = 0; ai < pageAnnotations.length; ai++) {
+    var ann = pageAnnotations[ai];
+    if (ann.type === 'textHighlight' || ann.type === 'underline' || ann.type === 'strikeout') {
+      if (CiteoraPdfSelection.hitTest(ann, Number(pageIndex) - 1,
+          clientX, clientY, targetShell, 3)) {
+        var position = CiteoraPdfSelection.positionForPage(
+          ann, Number(pageIndex) - 1, targetShell);
+        hits.push({ ann: ann, area: CiteoraPdfSelection.positionArea(position) });
+      }
+      continue;
+    }
+
+    if (ann.type === 'ink') {
+      if (!shellRect) shellRect = targetShell.getBoundingClientRect();
+      var points = Array.isArray(ann.points) ? ann.points : [];
+      var bestDistance = Number.MAX_VALUE;
+      for (var pi = 1; pi < points.length; pi++) {
+        var ax = shellRect.left + Number(points[pi - 1].x || 0) * shellRect.width;
+        var ay = shellRect.top + Number(points[pi - 1].y || 0) * shellRect.height;
+        var bx = shellRect.left + Number(points[pi].x || 0) * shellRect.width;
+        var by = shellRect.top + Number(points[pi].y || 0) * shellRect.height;
+        var dx = bx - ax;
+        var dy = by - ay;
+        var lengthSquared = dx * dx + dy * dy;
+        var projection = lengthSquared > 0
+          ? clamp(((clientX - ax) * dx + (clientY - ay) * dy) / lengthSquared, 0, 1)
+          : 0;
+        var nearestX = ax + projection * dx;
+        var nearestY = ay + projection * dy;
+        var distance = Math.hypot(clientX - nearestX, clientY - nearestY);
+        bestDistance = Math.min(bestDistance, distance);
+      }
+      var inkTolerance = Math.max(8, (Number(ann.strokeWidth) || 5) / 2 + 5);
+      if (bestDistance <= inkTolerance) {
+        hits.push({ ann: ann, area: Math.max(1, bestDistance) });
+      }
+      continue;
+    }
+
+    var annotationNode = targetShell._annotationNodes && targetShell._annotationNodes.get(ann.id);
+    if (annotationNode) {
+      var nodeRect = annotationNode.getBoundingClientRect();
+      var padding = ann.type === 'area' ? 4 : 3;
+      if (clientX >= nodeRect.left - padding && clientX <= nodeRect.right + padding &&
+          clientY >= nodeRect.top - padding && clientY <= nodeRect.bottom + padding) {
+        hits.push({
+          ann: ann,
+          area: Math.max(1, nodeRect.width * nodeRect.height)
+        });
+      }
+    }
+  }
+  if (hits.length === 0) return 'null';
+  // Sort by area ascending — smallest area first
+  hits.sort(function (a, b) { return a.area - b.area; });
+  var best = hits[0].ann;
+  return JSON.stringify({
+    annotationId: best.id,
+    color: annotationCssColor(best),
+    text: best.text || '',
+    area: hits[0].area
+  });
+};
+
+window.openAnnotationContextMenuAtPoint = function (pageIndex, clientX, clientY) {
+  return showAnnotationContextMenuAtPoint(pageIndex, clientX, clientY) ? 'ok' : 'not_found';
+};
+
+window.openReaderContextMenuAtPoint = function (pageIndex, clientX, clientY) {
+  if (!annotationContextMenu.hidden) return 'annotation';
+  if (showAnnotationContextMenuAtPoint(pageIndex, clientX, clientY)) return 'annotation';
+  if (captureTextSelection()) {
+    showSelectionActions(pendingTextSelection);
+    return 'selection';
+  }
+  return 'none';
+};
+
+window.updateAnnotationColor = function (annotationId, colorHex) {
+  if (annotationsReadOnly) return 'readonly';
+  var item = annotationById(annotationId);
+  if (!item) return 'not_found';
+  rememberHistory();
+  item.color = colorHex.toLowerCase();
+  if (activeNoteId === annotationId) noteEditorSwatch.style.backgroundColor = item.color;
+  markAnnotationsChanged();
+  renderAllAnnotations(item);
+  return 'ok';
+};
+
+window.updateAnnotationStyle = function (annotationId, property, value) {
+  if (annotationsReadOnly) return 'readonly';
+  var allowed = property === 'fontSize' || property === 'strokeWidth';
+  if (!allowed) return 'invalid_property';
+  var numeric = Number(value);
+  if (!Number.isFinite(numeric) || numeric <= 0) return 'invalid_value';
+  var item = annotationById(annotationId);
+  if (!item) return 'not_found';
+  rememberHistory();
+  item[property] = numeric;
+  markAnnotationsChanged();
+  renderAllAnnotations(item);
+  return 'ok';
+};
+
+window.deleteAnnotationById = function (annotationId) {
+  if (annotationsReadOnly) return 'readonly';
+  var removed = annotationById(annotationId);
+  if (!removed) return 'not_found';
+  rememberHistory();
+  annotations = annotations.filter(function (item) { return item.id !== annotationId; });
+  if (_clickedAnnotation && _clickedAnnotation.annotationId === annotationId) _clickedAnnotation = null;
+  if (activeNoteId === annotationId) closeNoteEditor(false);
+  selectedAnnotationId = '';
+  if (contextMenuAnnotationId === annotationId) hideAnnotationContextMenu();
+  markAnnotationsChanged();
+  renderAllAnnotations(removed);
+  return 'ok';
+};
+
+window.captureCurrentSelection = function () {
+  var selection = window.getSelection();
+  if (!selection || selection.isCollapsed || selection.rangeCount === 0) return 'null';
+  var captured = captureTextSelection();
+  return captured ? JSON.stringify(captured) : 'null';
+};
+
+window.selectAnnotationById = function (annotationId, session, epoch) {
+  // A delayed popup acknowledgement cannot reclaim a newer selection.
+  if (session !== undefined && (session !== annotationSession || selectedAnnotationId !== annotationId ||
+      epoch !== annotationSelectionEpoch)) return 'null';
+  var live = annotationById(annotationId);
+  if (!live) return 'null';
+  selectedAnnotationId = annotationId;
+  renderAllAnnotations(live);
+  return JSON.stringify({ revision: annotationRevision, epoch: annotationSelectionEpoch,
+    color: annotationCssColor(live), text: live.text || '' });
+};
+
+window.actOnAnnotationPopup = function (id, session, epoch, action, color) {
+  if (session !== annotationSession || epoch !== annotationSelectionEpoch ||
+      id !== selectedAnnotationId || annotationsReadOnly) return 'stale';
+  if (action === 'color') return window.updateAnnotationColor(id, color);
+  if (action === 'delete') return window.deleteAnnotationById(id);
+  return 'invalid';
+};
+
+window.setSelectionColor = function (color) {
+  document.documentElement.style.setProperty('--selection-color', color);
+};
+
+window.setThemeBlendMode = function (isDark) {
+  isDarkTheme = isDark;
+  renderAllAnnotations();
+};
+
+function rememberAnnotationClick(item, event) {
+  // Keyboard events run before the native popup poll completes.
+  // Repeated clicks may select the same ID at different coordinates.
+  advanceAnnotationSelectionEpoch();
+  selectedAnnotationId = item.id;
+  // The popup overlays the viewport. Page-local fragment offsets are
+  // wrong after scrolling and may refer to a different line of a highlight.
+  _clickedAnnotation = {
+    annotationId: item.id,
+    epoch: annotationSelectionEpoch,
+    color: annotationCssColor(item),
+    text: item.text || '',
+    rect: { left: event.clientX, top: event.clientY, viewportWidth: window.innerWidth }
+  };
+  if (event.type === 'pointerdown') _clickedAnnotation.pointerId = event.pointerId;
+  else if (event.type === 'click') notifyReaderEvent('viewer');
+}
+
+window.getClickedAnnotation = function () {
+  if (!_clickedAnnotation || _clickedAnnotation.pointerId !== undefined) return 'null';
+  var click = _clickedAnnotation;
+  _clickedAnnotation = null;
+  var live = annotationById(click.annotationId);
+  if (!live) return 'null';
+  click.color = annotationCssColor(live);
+  click.text = live.text || '';
+  return JSON.stringify(click);
+};
+
+window.getClickedPdfLink = function () {
+  if (!_clickedPdfLink) return 'null';
+  var result = JSON.stringify(_clickedPdfLink);
+  _clickedPdfLink = null;
+  return result;
+};
+
+window.navigateToPdfDestination = async function (dest) {
+  if (!documentHandle) return;
+  try {
+    var destArray = dest;
+    // Parse JSON if stringified
+    if (typeof destArray === 'string') {
+      try { destArray = JSON.parse(destArray); } catch (e) { /* not JSON, try as named dest */ }
+    }
+    // Named destination string — resolve via document
+    if (typeof destArray === 'string') {
+      var resolved = await documentHandle.getDestination(destArray);
+      if (resolved) {
+        destArray = resolved;
+      } else {
+        // Not a named dest — could be an annotation ID from AnnotationLayer.
+        // Search current visible pages for an annotation with a matching ID
+        // that has a 'dest' or 'url' property.
+        var found = false;
+        var shells = pagesHost.querySelectorAll('.page-shell[data-rendered-epoch]');
+        for (var si = 0; si < shells.length && !found; si++) {
+          var pn = Number(shells[si].dataset.page);
+          try {
+            var pg = await documentHandle.getPage(pn);
+            var anns = await pg.getAnnotations();
+            for (var ai = 0; ai < anns.length; ai++) {
+              if (anns[ai].id === destArray && anns[ai].dest) {
+                destArray = anns[ai].dest;
+                if (typeof destArray === 'string') {
+                  destArray = await documentHandle.getDestination(destArray);
+                }
+                found = true;
+                break;
+              }
+            }
+          } catch (pageErr) { /* skip */ }
+        }
+        if (!found) return;
+      }
+    }
+    if (!destArray || !destArray[0]) return;
+    // destArray[0] is the page ref; get the page index
+    var pageIndex = await documentHandle.getPageIndex(destArray[0]);
+    var targetPage = pageIndex + 1;
+    // Ensure the target page shell exists and is rendered
+    var targetShell = pagesHost.querySelector('.page-shell[data-page="' + targetPage + '"]');
+    if (!targetShell) {
+      await window.renderPage(targetPage);
+      targetShell = pagesHost.querySelector('.page-shell[data-page="' + targetPage + '"]');
+    }
+    if (!targetShell) return;
+    await renderPageShell(targetShell, renderEpoch);
+    // Scroll to the target page, accounting for Y offset if present
+    var shellRect = targetShell.getBoundingClientRect();
+    var viewportRect = viewportHost.getBoundingClientRect();
+    // Base scroll: align target page top with viewport top
+    var scrollToY = viewportHost.scrollTop + shellRect.top - viewportRect.top;
+    // If the destination includes Y position (destArray[3]), add the offset
+    if (typeof destArray[3] === 'number') {
+      try {
+        var page = await documentHandle.getPage(targetPage);
+        var defaultViewport = page.getViewport({ scale: 1 });
+        // destArray[3] is the y-coordinate in PDF space (bottom-up); convert to viewport
+        var yOffset = (defaultViewport.height - destArray[3]) * zoomScale;
+        scrollToY += yOffset;
+      } catch (pageErr) { /* ignore — scroll to page top */ }
+    }
+    viewportHost.scrollTo({ top: scrollToY, behavior: 'smooth' });
+  } catch (e) {
+    console.warn('navigateToPdfDestination failed', e);
+  }
+};
+
+window.createAnnotationFromSelection = function (color, mode) {
+  if (annotationsReadOnly) return 'readonly';
+  var selection = window.getSelection();
+  var captured = null;
+  if (selection && !selection.isCollapsed && selection.rangeCount > 0) {
+    captured = captureTextSelection();
+  }
+  if (!captured && pendingTextSelection) {
+    captured = pendingTextSelection;
+  }
+  if (!captured || !captured.positions || captured.positions.length === 0) return 'no_selection';
+  rememberHistory();
+  var annType = (mode === 'underline' || mode === 'strikeout') ? mode : 'textHighlight';
+  var annotation = {
+    schemaVersion: 2,
+    id: nextAnnotationId(), page: captured.page, type: annType,
+    color: (color || annotationColor).toLowerCase(),
+    opacity: isDarkTheme ? 0.3 : 0.4, x: 0, y: 0, w: 0, h: 0,
+    text: captured.text, points: [], position: captured.positions[0],
+    selection: { anchor: captured.anchor, head: captured.head }
+  };
+  if (captured.positions.length > 1) annotation.positions = captured.positions;
+  annotations.push(annotation);
+  pendingTextSelection = null;
+  hideSelectionColorMenu();
+  if (selection) selection.removeAllRanges();
+  clearSelectionPreviews();
+  markAnnotationsChanged();
+  renderAllAnnotations(annotation);
+  return 'ok';
+};
+
+var lastLayoutWidth = window.innerWidth;
+window.addEventListener('resize', function () {
+  hideSelectionColorMenu();
+  if (fitMode !== 'page' && lastLayoutWidth === window.innerWidth) return;
+  lastLayoutWidth = window.innerWidth;
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(function () {
+    if (documentHandle && fitMode !== 'custom') {
+      retainReadingAnchor();
+      scheduleDocumentRender(0);
+    }
+  }, 160);
+});
+window.addEventListener('blur', hideSelectionColorMenu);
+
+// Delegated click handler for PDF built-in link annotations
+pagesHost.addEventListener('click', function (event) {
+  var target = event.target;
+  // Walk up to find a link annotation element
+  var linkEl = target.closest('.pdf-annotation-layer .pdf-link-annotation');
+  if (!linkEl) return;
+  // Only handle in select tool mode (not when using annotation tools)
+  event.preventDefault();
+  if (annotationTool !== 'select') return;
+  // Check if there is a Citeora annotation at this click position.
+  // Annotations take priority over PDF links so that overlapping highlights
+  // remain selectable and are not swallowed by the link layer.
+  var pageShell = target.closest('.page-shell');
+  if (pageShell) {
+    var hitPage = Number(pageShell.dataset.page);
+    var hitResult = findAnnotationAtPoint(hitPage, event.clientX, event.clientY);
+    if (hitResult && hitResult !== 'null') {
+      try {
+        var hitParsed = JSON.parse(hitResult);
+        var hitItem = annotationById(hitParsed.annotationId);
+        if (hitItem) {
+          // Forward to the annotation click path
+          rememberAnnotationClick(hitItem, event);
+          // Prevent the link navigation — annotation click takes priority
+          event.preventDefault();
+          event.stopPropagation();
+          return;
+        }
+      } catch (e) {
+        // Parse error — fall through to link handling
+      }
+    }
+  }
+  // Handle internal PDF destination navigation directly in JS.
+  // The raw dest object is stored on linkEl._citeoraDest to preserve PDF.js
+  // internal page-ref objects that would lose their type through JSON serialization.
+  if (linkEl._citeoraDest) {
+    event.preventDefault();
+    event.stopPropagation();
+    navigateToPdfDestinationObj(linkEl._citeoraDest);
+    return;
+  }
+  // Handle action-type annotations (e.g. GoTo actions)
+  if (linkEl.dataset && linkEl.dataset.action) {
+    event.preventDefault();
+    event.stopPropagation();
+    _clickedPdfLink = { type: 'action', action: linkEl.dataset.action };
+    return;
+  }
+  // External URL link
+  if (linkEl.href && linkEl.href !== '#' && !linkEl.href.startsWith('javascript:') && !linkEl.href.startsWith('file://')) {
+    event.preventDefault();
+    event.stopPropagation();
+    _clickedPdfLink = { type: 'external', url: linkEl.href };
+    notifyReaderEvent('viewer');
+    return;
+  }
+  // Prevent default on any remaining link clicks in the PDF viewer
+  event.preventDefault();
+}, true);
+
+// Delegated contextmenu handler for PDF link annotations:
+// if right-clicking on a link area that overlaps an annotation, show the
+// annotation context menu instead of the browser default.
+pagesHost.addEventListener('contextmenu', function (event) {
+  var target = event.target;
+  var linkEl = target.closest('.pdf-annotation-layer .pdf-link-annotation');
+  if (!linkEl) return;
+  var pageShell = target.closest('.page-shell');
+  if (pageShell) {
+    var hitPage = Number(pageShell.dataset.page);
+    if (showAnnotationContextMenuAtPoint(hitPage, event.clientX, event.clientY)) {
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
+  }
+  // No annotation hit — just prevent the default browser context menu
+  // on link elements inside the PDF viewer
+  event.preventDefault();
+}, true);
+
+function findGlobalSearchMatch(pageIndex, charStart) {
+  var key = String(pageIndex) + ':' + String(charStart);
+  var index = searchState.matchIndex[key];
+  return typeof index === 'number' ? index : -1;
+}
+
+function renderSearchHighlights(shell) {
+  try {
+  var searchLayer = shell.querySelector('.search-highlight-layer');
+  if (!searchLayer) return;
+  searchLayer.innerHTML = '';
+  if (!searchState.active || !searchState.query) return;
+  var model = shell._citeoraTextModel;
+  if (!model) return;
+  var pageNumber = Number(shell.dataset.page);
+  var matches = CiteoraPdfSelection.findTextInPageModel(model, searchState.query);
+  var newMatchCount = 0;
+  matches.forEach(function (match) {
+    var globalIdx = findGlobalSearchMatch(pageNumber - 1, match.charStart);
+    if (globalIdx === -1 && searchState.matches.length < MAX_SEARCH_MATCHES) {
+      globalIdx = searchState.matches.length;
+      searchState.matches.push({
+        pageIndex: pageNumber - 1,
+        pageNumber: pageNumber,
+        charStart: match.charStart,
+        charEnd: match.charEnd,
+        rects: match.rects
+      });
+      searchState.matchIndex[String(pageNumber - 1) + ':' + String(match.charStart)] = globalIdx;
+      newMatchCount++;
+    } else if (globalIdx >= 0) {
+      searchState.matches[globalIdx].rects = match.rects;
+    }
+    if (globalIdx < 0) return;
+    match.rects.forEach(function (rect) {
+      var div = document.createElement('div');
+      div.className = 'search-highlight' + (globalIdx === searchState.currentMatch ? ' current' : '');
+      div.style.left = rect.left + 'px';
+      div.style.top = rect.top + 'px';
+      div.style.width = Math.max(1, rect.right - rect.left) + 'px';
+      div.style.height = Math.max(1, rect.bottom - rect.top) + 'px';
+      searchLayer.appendChild(div);
+    });
+  });
+  if (newMatchCount > 0 && window.onSearchMatchesUpdated) {
+    window.onSearchMatchesUpdated(JSON.stringify({ total: searchState.matches.length, current: searchState.currentMatch + 1 }));
+  }
+  } catch (e) { return; }
+}
+
+function findMatchesInTextContent(textContent, query) {
+  var normalizedQuery = CiteoraPdfSelection.normalizeText(query).toLowerCase();
+  if (!normalizedQuery) return [];
+  var items = textContent && Array.isArray(textContent.items) ? textContent.items : [];
+  var normalizedText = '';
+  var charMap = [];
+  var rawCharIndex = 0;
+  for (var itemIndex = 0; itemIndex < items.length; itemIndex++) {
+    var itemText = String(items[itemIndex] && items[itemIndex].str || '');
+    for (var character of itemText) {
+      var normalizedCharacter = CiteoraPdfSelection.normalizeText(character).toLowerCase();
+      for (var unitIndex = 0; unitIndex < normalizedCharacter.length; unitIndex++) {
+        normalizedText += normalizedCharacter[unitIndex];
+        charMap.push(rawCharIndex);
+      }
+      rawCharIndex++;
+    }
+  }
+  var matches = [];
+  var searchFrom = 0;
+  while (searchFrom < normalizedText.length) {
+    var foundAt = normalizedText.indexOf(normalizedQuery, searchFrom);
+    if (foundAt < 0) break;
+    var startChar = charMap[foundAt];
+    var endChar = charMap[foundAt + normalizedQuery.length - 1];
+    if (startChar === undefined || endChar === undefined) break;
+    matches.push({ charStart: startChar, charEnd: endChar });
+    searchFrom = foundAt + normalizedQuery.length;
+  }
+  return matches;
+}
+
+function searchResultJson() {
+  return JSON.stringify({
+    total: searchState.matches.length,
+    current: searchState.currentMatch + 1,
+    searching: searchState.searching ? 1 : 0,
+    scanned: searchState.scannedPages,
+    pages: searchState.totalPages,
+    truncated: searchState.truncated ? 1 : 0
+  });
+}
+
+async function searchAllDocumentPages(query, generation, documentGeneration) {
+  try {
+    var pageCount = documentHandle ? documentHandle.numPages : 0;
+    searchState.totalPages = pageCount;
+    for (var pageNumber = 1; pageNumber <= pageCount; pageNumber++) {
+      if (generation !== searchState.generation || documentGeneration !== transferGeneration ||
+          !documentHandle || query !== searchState.query) return;
+      var page = await documentHandle.getPage(pageNumber);
+      if (generation !== searchState.generation || documentGeneration !== transferGeneration) return;
+      var textContent = await page.getTextContent();
+      if (generation !== searchState.generation || documentGeneration !== transferGeneration) return;
+      var pageMatches = findMatchesInTextContent(textContent, query);
+      for (var matchIndex = 0; matchIndex < pageMatches.length; matchIndex++) {
+        if (searchState.matches.length >= MAX_SEARCH_MATCHES) {
+          searchState.truncated = true;
+          break;
+        }
+        var pageMatch = pageMatches[matchIndex];
+        if (findGlobalSearchMatch(pageNumber - 1, pageMatch.charStart) < 0) {
+          var globalIndex = searchState.matches.length;
+          searchState.matches.push({
+            pageIndex: pageNumber - 1,
+            pageNumber: pageNumber,
+            charStart: pageMatch.charStart,
+            charEnd: pageMatch.charEnd,
+            rects: []
+          });
+          searchState.matchIndex[String(pageNumber - 1) + ':' + String(pageMatch.charStart)] = globalIndex;
+        }
+      }
+      searchState.scannedPages = pageNumber;
+      var shell = pagesHost.querySelector('.page-shell[data-page="' + pageNumber + '"]');
+      if (shell && shell._citeoraTextModel) renderSearchHighlights(shell);
+      if (searchState.truncated) break;
+      await new Promise(function (resolve) { setTimeout(resolve, 0); });
+    }
+    if (generation !== searchState.generation || documentGeneration !== transferGeneration) return;
+    searchState.matches.sort(function (left, right) {
+      if (left.pageIndex !== right.pageIndex) return left.pageIndex - right.pageIndex;
+      return left.charStart - right.charStart;
+    });
+    searchState.matchIndex = Object.create(null);
+    for (var sortedIndex = 0; sortedIndex < searchState.matches.length; sortedIndex++) {
+      var sortedMatch = searchState.matches[sortedIndex];
+      searchState.matchIndex[String(sortedMatch.pageIndex) + ':' + String(sortedMatch.charStart)] = sortedIndex;
+    }
+    searchState.currentMatch = searchState.matches.length > 0 ? 0 : -1;
+    searchState.searching = false;
+    renderAllSearchHighlights();
+    if (searchState.currentMatch >= 0) scrollToMatch(searchState.currentMatch);
+  } catch (error) {
+    if (generation === searchState.generation) searchState.searching = false;
+  }
+}
+
+function startFullDocumentSearch(query) {
+  var generation = ++searchState.generation;
+  searchState.matches = [];
+  searchState.matchIndex = Object.create(null);
+  searchState.currentMatch = -1;
+  searchState.scannedPages = 0;
+  searchState.totalPages = documentHandle ? documentHandle.numPages : 0;
+  searchState.truncated = false;
+  searchState.searching = true;
+  clearAllSearchHighlights();
+  if (!documentHandle) return searchResultJson();
+  searchAllDocumentPages(query, generation, transferGeneration);
+  return searchResultJson();
+}
+
+function performSearch(query) {
+  try {
+  query = String(query || '').trim();
+  searchState.query = query;
+  if (!query) {
+    searchState.generation++;
+    searchState.active = false;
+    searchState.searching = false;
+    searchState.matches = [];
+    searchState.matchIndex = Object.create(null);
+    searchState.currentMatch = -1;
+    searchState.scannedPages = 0;
+    searchState.totalPages = 0;
+    searchState.truncated = false;
+    clearAllSearchHighlights();
+    return searchResultJson();
+  }
+  searchState.active = true;
+  return startFullDocumentSearch(query);
+  } catch (e) { return searchResultJson(); }
+}
+
+function navigateMatch(direction) {
+  try {
+  if (searchState.matches.length === 0) return JSON.stringify({ total: 0, current: 0 });
+  if (direction > 0) {
+    searchState.currentMatch = (searchState.currentMatch + 1) % searchState.matches.length;
+  } else {
+    searchState.currentMatch = (searchState.currentMatch - 1 + searchState.matches.length) % searchState.matches.length;
+  }
+  renderAllSearchHighlights();
+  scrollToMatch(searchState.currentMatch);
+  return JSON.stringify({ total: searchState.matches.length, current: searchState.currentMatch + 1 });
+  } catch (e) { return JSON.stringify({ total: 0, current: 0 }); }
+}
+
+function scrollToMatch(matchIdx) {
+  if (matchIdx < 0 || matchIdx >= searchState.matches.length) return;
+  var match = searchState.matches[matchIdx];
+  var shell = pagesHost.querySelector('.page-shell[data-page="' + match.pageNumber + '"]');
+  if (shell) {
+    var generation = searchState.generation;
+    renderPageShell(shell, renderEpoch).then(function () {
+      if (generation !== searchState.generation || matchIdx !== searchState.currentMatch || !shell.isConnected) return;
+      var hit = shell.querySelector('.search-highlight.current');
+      (hit || shell).scrollIntoView({ container: 'nearest', block: 'center', inline: 'nearest' });
+    });
+  }
+}
+
+function renderAllSearchHighlights() {
+  try {
+  var shells = pagesHost.querySelectorAll('.page-shell');
+  for (var i = 0; i < shells.length; i++) {
+    renderSearchHighlights(shells[i]);
+  }
+  } catch (e) { return; }
+}
+
+function clearAllSearchHighlights() {
+  var layers = pagesHost.querySelectorAll('.search-highlight-layer');
+  for (var i = 0; i < layers.length; i++) {
+    layers[i].innerHTML = '';
+  }
+}
+
+window.findText = function (query) {
+  try {
+  return performSearch(query);
+  } catch (e) { return JSON.stringify({ total: 0, current: 0 }); }
+};
+
+window.findNext = function () {
+  try {
+  return navigateMatch(1);
+  } catch (e) { return JSON.stringify({ total: 0, current: 0 }); }
+};
+
+window.findPrevious = function () {
+  try {
+  return navigateMatch(-1);
+  } catch (e) { return JSON.stringify({ total: 0, current: 0 }); }
+};
+
+window.getFindStatus = function () {
+  return searchResultJson();
+};
+
+window.clearFindText = function () {
+  searchState.query = '';
+  searchState.matches = [];
+  searchState.currentMatch = -1;
+  searchState.active = false;
+  searchState.generation++;
+  searchState.searching = false;
+  searchState.scannedPages = 0;
+  searchState.totalPages = 0;
+  searchState.truncated = false;
+  searchState.matchIndex = Object.create(null);
+  clearAllSearchHighlights();
+  return searchResultJson();
+};
+window.addEventListener('pagehide', function () {
+  releasePdfResources(true);
+});
+
+/* ---------- Reader sidebar: outline + page thumbnails ---------- */
+
+var outlineBuiltGeneration = -1;
+var thumbsBuiltGeneration = -1;
+
+function applySidebarLabels() {
+  sidebarTabOutline.textContent = viewerMessages.outline || 'Outline';
+  sidebarTabThumbs.textContent = viewerMessages.thumbnails || 'Thumbnails';
+  sidebarTabMarks.textContent = viewerMessages.marks;
+  sidebarFollowButton.textContent = viewerMessages.follow || 'Follow';
+  sidebarCloseButton.setAttribute('aria-label', viewerMessages.close || 'Close');
+}
+
+function resetSidebarState() {
+  sidebarMode = '';
+  markList.textContent = '';
+  markKind.textContent = '';
+  markColor.textContent = '';
+  viewportHost.classList.remove('with-marks', 'with-outline');
+  readerSidebar.classList.remove('marks');
+  readerSidebar.hidden = true;
+  outlineBuiltGeneration = -1;
+  thumbsBuiltGeneration = -1;
+  outlineRows = [];
+  outlineTree.innerHTML = '';
+  outlineLoading = false;
+  disconnectThumbObserver();
+  thumbEntries = [];
+  thumbGrid.innerHTML = '';
+  updateEdgeZones();
+  clearTimeout(pageIndicatorTimer);
+  pageIndicatorTimer = 0;
+  pageIndicator.style.opacity = '0';
+}
+
+// Hide the panel without changing the per-document sidebar preference.
+window.setReaderFocus = function (enabled) {
+  if (!!window.__readerFocus === !!enabled) return;
+  var width = viewportHost.clientWidth;
+  window.__readerFocus = !!enabled;
+  document.body.classList.toggle('reader-focus', !!enabled);
+  if (documentHandle && fitMode !== 'custom' && viewportHost.clientWidth !== width) {
+    retainReadingAnchor();
+    scheduleDocumentRender(0);
+  }
+};
+
+window.getSidebarMode = function () {
+  return sidebarMode;
+};
+
+window.setSidebarVisible = function (mode) {
+  var nextMode = mode === 'outline' || mode === 'thumbs' || mode === 'marks' ? mode : '';
+  if (nextMode === sidebarMode) return sidebarMode;
+  sidebarMode = nextMode;
+  hideSelectionColorMenu();
+  var showingMarks = sidebarMode === 'marks';
+  var oldWidth = viewportHost.clientWidth;
+  viewportHost.classList.toggle('with-marks', showingMarks);
+  viewportHost.classList.toggle('with-outline', !!sidebarMode && !showingMarks);
+  readerSidebar.classList.toggle('marks', showingMarks);
+  if (documentHandle && fitMode !== 'custom' && viewportHost.clientWidth !== oldWidth) {
+    retainReadingAnchor();
+    scheduleDocumentRender(0);
+  }
+  if (sidebarMode === '') {
+    readerSidebar.hidden = true;
+    disconnectThumbObserver();
+    return sidebarMode;
+  }
+  readerSidebar.hidden = false;
+  applySidebarLabels();
+  sidebarTabOutline.classList.toggle('active', sidebarMode === 'outline');
+  sidebarTabThumbs.classList.toggle('active', sidebarMode === 'thumbs');
+  sidebarTabMarks.classList.toggle('active', showingMarks);
+  sidebarFollowButton.hidden = showingMarks;
+  markFilters.hidden = !showingMarks;
+  markList.hidden = !showingMarks;
+  outlineTree.hidden = sidebarMode !== 'outline';
+  thumbGrid.hidden = sidebarMode !== 'thumbs';
+  if (showingMarks) {
+    disconnectThumbObserver();
+    populateMarkList();
+  } else if (sidebarMode === 'outline') {
+    disconnectThumbObserver();
+    populateSidebarOutline();
+  } else {
+    populateSidebarThumbs();
+  }
+  return sidebarMode;
+};
+
+sidebarTabOutline.addEventListener('click', function () {
+  window.setSidebarVisible('outline');
+});
+sidebarTabThumbs.addEventListener('click', function () {
+  window.setSidebarVisible('thumbs');
+});
+sidebarTabMarks.addEventListener('click', function () {
+  window.setSidebarVisible('marks');
+});
+markKind.addEventListener('change', populateMarkList);
+markColor.addEventListener('change', populateMarkList);
+
+var markRefreshTimer = 0;
+function refreshMarkList() {
+  clearTimeout(markRefreshTimer);
+  markRefreshTimer = setTimeout(function () {
+    if (sidebarMode === 'marks') populateMarkList();
+  }, 120);
+}
+
+function markPage(item) {
+  var position = item.position || (item.positions && item.positions[0]);
+  return position ? Number(position.pageIndex) + 1 : (Number(item.page) || 1);
+}
+
+var markJump = 0;
+async function jumpToMark(item) {
+  var page = markPage(item);
+  var request = ++markJump;
+  var session = annotationSession;
+  if (window.innerWidth < 720) window.setSidebarVisible('');
+  await window.renderPage(page);
+  if (request !== markJump || session !== annotationSession || annotationById(item.id) !== item) return;
+  var shell = pagesHost.querySelector('.page-shell[data-page="' + page + '"]');
+  if (!shell) return;
+  var node = Array.from(shell.querySelectorAll('.annotation[data-id]')).find(function (n) {
+    return n.dataset.id === String(item.id);
+  });
+  if (!node) return;
+  if (item.type === 'ink' && item.points && item.points.length) {
+    viewportHost.scrollTo({ top: shell.offsetTop + shell.clientHeight * item.points[0].y -
+      viewportHost.clientHeight / 2, behavior: 'smooth' });
+  } else {
+    node.scrollIntoView({ container: 'nearest', block: 'center', inline: 'nearest' });
+  }
+  node.classList.add('mark-focus');
+  setTimeout(function () { node.classList.remove('mark-focus'); }, 1500);
+}
+
+function fillMarkFilter(select, label, values, isColor) {
+  var previous = select.value;
+  select.textContent = '';
+  select.setAttribute('aria-label', label);
+  select.add(new Option(label, ''));
+  values.forEach(function (value) {
+    var option = new Option(isColor ? value : (viewerMessages[value] || value), value);
+    if (isColor) option.style.borderLeftColor = value;
+    select.add(option);
+  });
+  select.value = values.has(previous) ? previous : '';
+}
+
+function populateMarkList() {
+  var types = new Set(), colors = new Set();
+  annotations.forEach(function (item) {
+    types.add(item.type);
+    colors.add(annotationCssColor(item).toLowerCase());
+  });
+  fillMarkFilter(markKind, viewerMessages.filter, types, false);
+  fillMarkFilter(markColor, viewerMessages.colors, colors, true);
+  var filtered = annotations.filter(function (item) {
+    return (!markKind.value || item.type === markKind.value) &&
+      (!markColor.value || annotationCssColor(item).toLowerCase() === markColor.value);
+  }).sort(function (a, b) { return markPage(a) - markPage(b); });
+  var list = document.createDocumentFragment();
+  filtered.forEach(function (item) {
+    var row = document.createElement('button');
+    row.className = 'mark-card';
+    row.style.setProperty('--mark-color', annotationCssColor(item));
+    var heading = document.createElement('small');
+    var kind = document.createElement('span');
+    kind.textContent = viewerMessages[item.type] || viewerMessages.marks;
+    heading.appendChild(kind);
+    var page = document.createElement('span');
+    page.textContent = viewerMessages.page + ' ' + markPage(item);
+    heading.appendChild(page);
+    row.appendChild(heading);
+    if (item.text) {
+      var content = document.createElement('div');
+      content.className = 'mark-detail';
+      content.textContent = String(item.text).slice(0, 300);
+      row.appendChild(content);
+    }
+    row.addEventListener('click', function () { jumpToMark(item); });
+    list.appendChild(row);
+  });
+  if (!filtered.length) {
+    var empty = document.createElement('div');
+    empty.className = 'outline-empty';
+    empty.textContent = viewerMessages.empty;
+    list.appendChild(empty);
+  }
+  markList.replaceChildren(list);
+}
+sidebarCloseButton.addEventListener('click', function () {
+  window.setSidebarVisible('');
+});
+
+function disconnectThumbObserver() {
+  if (thumbObserver) {
+    thumbObserver.disconnect();
+    thumbObserver = null;
+  }
+}
+
+async function resolveOutlinePage(item) {
+  if (!documentHandle || !item.dest) return 0;
+  try {
+    var destArray = typeof item.dest === 'string' ?
+      await documentHandle.getDestination(item.dest) : item.dest;
+    if (!destArray || !destArray[0]) return 0;
+    var pageIndex = await documentHandle.getPageIndex(destArray[0]);
+    return pageIndex + 1;
+  } catch (error) {
+    return 0;
+  }
+}
+
+function flattenOutlineNodes(nodes, depth, out) {
+  if (!Array.isArray(nodes)) return;
+  for (var i = 0; i < nodes.length && out.length < 3000; i++) {
+    var node = nodes[i];
+    if (!node) continue;
+    out.push({
+      title: String(node.title || ''),
+      dest: node.dest || null,
+      url: node.url || null,
+      depth: depth,
+      page: 0
+    });
+    if (Array.isArray(node.items) && node.items.length > 0) {
+      flattenOutlineNodes(node.items, depth + 1, out);
+    }
+  }
+}
+
+function createOutlineRow(entry) {
+  var row = document.createElement('button');
+  row.type = 'button';
+  row.className = 'outline-row' + (entry.dest ? '' : ' external');
+  row.style.paddingLeft = (6 + Math.min(entry.depth, 6) * 12) * readerMenuScale + 'px';
+  var title = document.createElement('span');
+  title.className = 'outline-title';
+  title.textContent = entry.title.length > 0 ? entry.title : '·';
+  title.title = entry.title;
+  row.appendChild(title);
+  if (entry.dest) {
+    row.addEventListener('click', function () {
+      navigateToPdfDestinationObj(entry.dest);
+    });
+  }
+  outlineRows.push({ el: row, page: entry.page });
+  return row;
+}
+
+async function populateSidebarOutline() {
+  if (!documentHandle) return;
+  if (outlineBuiltGeneration === transferGeneration) {
+    updateSidebarHighlights();
+    scrollCurrentSidebarRowIntoView();
+    return;
+  }
+  if (outlineLoading) return;
+  outlineLoading = true;
+  var generation = transferGeneration;
+  outlineRows = [];
+  outlineTree.innerHTML = '';
+  var loadingRow = document.createElement('div');
+  loadingRow.className = 'outline-empty';
+  loadingRow.textContent = viewerMessages.outlineLoading || 'Loading outline…';
+  outlineTree.appendChild(loadingRow);
+  var rawOutline = null;
+  try {
+    rawOutline = await documentHandle.getOutline();
+  } catch (outlineError) {
+    rawOutline = null;
+  }
+  if (generation !== transferGeneration) {
+    outlineLoading = false;
+    return;
+  }
+  var flat = [];
+  flattenOutlineNodes(rawOutline, 0, flat);
+  outlineTree.innerHTML = '';
+  if (flat.length === 0) {
+    var emptyRow = document.createElement('div');
+    emptyRow.className = 'outline-empty';
+    emptyRow.textContent = viewerMessages.outlineEmpty || 'This document has no outline';
+    outlineTree.appendChild(emptyRow);
+    outlineLoading = false;
+    outlineBuiltGeneration = generation;
+    return;
+  }
+  for (var i = 0; i < flat.length; i++) {
+    if (generation !== transferGeneration) {
+      outlineLoading = false;
+      return;
+    }
+    flat[i].page = await resolveOutlinePage(flat[i]);
+    if (i % 40 === 39) {
+      await new Promise(function (resolve) { setTimeout(resolve, 0); });
+    }
+  }
+  if (generation !== transferGeneration) {
+    outlineLoading = false;
+    return;
+  }
+  for (var j = 0; j < flat.length; j++) {
+    outlineTree.appendChild(createOutlineRow(flat[j]));
+  }
+  outlineLoading = false;
+  outlineBuiltGeneration = generation;
+  updateSidebarHighlights();
+  scrollCurrentSidebarRowIntoView();
+}
+
+function scrollCurrentSidebarRowIntoView() {
+  var current = outlineTree.querySelector('.outline-row.current');
+  if (current) current.scrollIntoView({ container: 'nearest', block: 'center' });
+}
+
+function scrollCurrentThumbIntoView() {
+  var current = thumbGrid.querySelector('.thumb-item.current');
+  if (current) current.scrollIntoView({ container: 'nearest', block: 'center' });
+}
+
+async function populateSidebarThumbs() {
+  if (!documentHandle) return;
+  var pageCount = documentHandle.numPages;
+  if (thumbsBuiltGeneration === transferGeneration && thumbEntries.length === pageCount) {
+    if (!thumbObserver) connectThumbObserver();
+    updateSidebarHighlights();
+    scrollCurrentThumbIntoView();
+    return;
+  }
+  disconnectThumbObserver();
+  var generation = transferGeneration;
+  var referenceRatio = 1.414;
+  try {
+    var firstPage = await documentHandle.getPage(1);
+    var firstViewport = firstPage.getViewport({ scale: 1 });
+    if (firstViewport.height > 0) {
+      referenceRatio = firstViewport.width / firstViewport.height;
+    }
+  } catch (ratioError) {
+    /* keep the default A4 portrait ratio */
+  }
+  if (generation !== transferGeneration) return;
+  thumbEntries = [];
+  thumbGrid.innerHTML = '';
+  for (var pageNumber = 1; pageNumber <= pageCount; pageNumber++) {
+    var itemEl = document.createElement('div');
+    itemEl.className = 'thumb-item';
+    itemEl.dataset.page = String(pageNumber);
+    var box = document.createElement('div');
+    box.className = 'thumb-canvas-box';
+    box.style.aspectRatio = referenceRatio.toFixed(4);
+    var canvas = document.createElement('canvas');
+    canvas.width = 1;
+    canvas.height = 1;
+    box.appendChild(canvas);
+    var label = document.createElement('div');
+    label.className = 'thumb-label';
+    label.textContent = String(pageNumber);
+    itemEl.appendChild(box);
+    itemEl.appendChild(label);
+    itemEl.addEventListener('click', function (event) {
+      var selectedPage = Number(event.currentTarget.dataset.page);
+      if (selectedPage >= 1) window.renderPage(selectedPage);
+    });
+    thumbGrid.appendChild(itemEl);
+    thumbEntries.push({
+      el: itemEl, box: box, canvas: canvas, page: pageNumber,
+      rendered: false, rendering: false, current: false
+    });
+  }
+  thumbsBuiltGeneration = generation;
+  connectThumbObserver();
+  updateSidebarHighlights();
+  scrollCurrentThumbIntoView();
+}
+
+async function renderThumb(entry) {
+  if (!documentHandle || entry.rendering || entry.rendered) return;
+  entry.rendering = true;
+  var generation = transferGeneration;
+  try {
+    var page = await documentHandle.getPage(entry.page);
+    if (generation !== transferGeneration) return;
+    var base = page.getViewport({ scale: 1 });
+    var columnWidth = Math.max(56, Math.floor(thumbGrid.clientWidth / 2) - 10);
+    var pixelRatio = Math.min(2, window.devicePixelRatio || 1);
+    var scale = Math.min(columnWidth / base.width * pixelRatio, 3, 1024 / Math.max(1, base.width, base.height));
+    var viewport = page.getViewport({ scale: scale });
+    entry.canvas.width = Math.max(1, Math.floor(viewport.width));
+    entry.canvas.height = Math.max(1, Math.floor(viewport.height));
+    entry.box.style.aspectRatio = (base.width / base.height).toFixed(4);
+    entry.canvas.style.aspectRatio = (base.width / base.height).toFixed(4);
+    var context = entry.canvas.getContext('2d');
+    await page.render({ canvasContext: context, viewport: viewport }).promise;
+    if (generation === transferGeneration) entry.rendered = true;
+  } catch (renderError) {
+    entry.canvas.width = 1;
+    entry.canvas.height = 1;
+  } finally {
+    entry.rendering = false;
+  }
+}
+
+function connectThumbObserver() {
+  disconnectThumbObserver();
+  if (!('IntersectionObserver' in window)) {
+    for (var i = 0; i < thumbEntries.length; i++) renderThumb(thumbEntries[i]);
+    return;
+  }
+  thumbObserver = new IntersectionObserver(function (entries) {
+    entries.forEach(function (observed) {
+      if (!observed.isIntersecting) return;
+      var index = Number(observed.target.dataset.page) - 1;
+      if (index >= 0 && index < thumbEntries.length) renderThumb(thumbEntries[index]);
+    });
+  }, { root: thumbGrid, rootMargin: '600px 0px' });
+  for (var j = 0; j < thumbEntries.length; j++) {
+    thumbObserver.observe(thumbEntries[j].el);
+  }
+}
+
+function releaseDistantThumbs() {
+  if (!documentHandle) return;
+  var gridRect = thumbGrid.getBoundingClientRect();
+  var retain = Math.max(1200, thumbGrid.clientHeight * 2);
+  for (var i = 0; i < thumbEntries.length; i++) {
+    var entry = thumbEntries[i];
+    if (!entry.rendered || entry.rendering) continue;
+    var rect = entry.el.getBoundingClientRect();
+    if (rect.bottom < gridRect.top - retain || rect.top > gridRect.bottom + retain) {
+      entry.canvas.width = 1;
+      entry.canvas.height = 1;
+      entry.rendered = false;
+    }
+  }
+}
+
+function updateSidebarHighlights() {
+  var page = currentPage;
+  var i;
+  for (i = 0; i < thumbEntries.length; i++) {
+    var isCurrent = thumbEntries[i].page === page;
+    if (thumbEntries[i].current !== isCurrent) {
+      thumbEntries[i].current = isCurrent;
+      thumbEntries[i].el.classList.toggle('current', isCurrent);
+    }
+  }
+  var currentIndex = -1;
+  for (i = 0; i < outlineRows.length; i++) {
+    if (outlineRows[i].page > 0 && outlineRows[i].page <= page) currentIndex = i;
+  }
+  for (i = 0; i < outlineRows.length; i++) {
+    outlineRows[i].el.classList.toggle('current', i === currentIndex);
+  }
+  if (!sidebarFollowEnabled || Date.now() < sidebarFollowPausedUntil) return;
+  var currentThumb = thumbGrid.querySelector('.thumb-item.current');
+  if (!thumbGrid.hidden && currentThumb) {
+    currentThumb.scrollIntoView({ container: 'nearest', block: 'nearest' });
+  }
+  var currentOutline = outlineTree.querySelector('.outline-row.current');
+  if (!outlineTree.hidden && currentOutline) {
+    currentOutline.scrollIntoView({ container: 'nearest', block: 'nearest' });
+  }
+}
+
+function pauseSidebarFollow() {
+  sidebarFollowPausedUntil = Date.now() + 4000;
+}
+[outlineTree, thumbGrid].forEach(function (body) {
+  body.addEventListener('pointerdown', pauseSidebarFollow);
+  body.addEventListener('wheel', pauseSidebarFollow, { passive: true });
+  body.addEventListener('touchstart', pauseSidebarFollow, { passive: true });
+});
+
+var sidebarFollowButton = document.getElementById('reader-sidebar-follow');
+sidebarFollowButton.addEventListener('click', function () {
+  sidebarFollowEnabled = !sidebarFollowEnabled;
+  sidebarFollowButton.classList.toggle('active', sidebarFollowEnabled);
+  if (sidebarFollowEnabled) {
+    sidebarFollowPausedUntil = 0;
+    updateSidebarHighlights();
+  }
+});
+
+thumbGrid.addEventListener('scroll', releaseDistantThumbs);

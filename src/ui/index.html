@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; form-action 'none'">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Citeora</title>
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="reader.css">
+<link rel="stylesheet" href="cloud.css">
+<link rel="stylesheet" href="translate.css">
+<link rel="stylesheet" href="assistant.css">
+<script defer src="../../node_modules/lucide/dist/umd/lucide.min.js"></script>
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<header id="titlebar">
+  <div class="brand"><img src="logo.png" alt="">Citeora</div>
+  <div id="tabs"></div>
+</header>
+<main id="library">
+  <aside id="sidebar">
+    <nav id="navigation"></nav>
+    <footer><button data-do="settings" title="设置与备份"><i data-lucide="settings"></i>设置</button>
+    <button data-do="cloud" class="icon" title="云同步"><i data-lucide="cloud"></i></button>
+    <button data-do="translate-input" class="icon" title="翻译"><i data-lucide="languages"></i></button>
+    <button data-do="theme" title="切换深浅主题" class="icon"><i data-lucide="sun-moon"></i></button></footer>
+  </aside>
+  <section id="workspace">
+    <div id="toolbar">
+      <button class="icon" data-do="left" title="切换左侧栏"><i data-lucide="panel-left"></i></button>
+      <label class="search"><i data-lucide="search"></i><input id="query" type="search" placeholder="搜索文献、作者、DOI…" aria-label="搜索文献"><kbd>Ctrl K</kbd></label>
+      <button class="outline" data-do="import" title="选择文件导入 (Ctrl+O)"><i data-lucide="import"></i>导入文件</button>
+      <div class="split"><button data-do="smart" title="智能导入"><i data-lucide="plus"></i>添加文献</button><button data-do="add-menu" title="更多添加方式"><i data-lucide="chevron-down"></i></button></div>
+      <button class="icon" data-do="right" title="切换右侧栏"><i data-lucide="panel-right"></i></button>
+    </div>
+    <div id="columns">
+      <section id="center">
+        <div id="listbar"></div>
+        <div id="list"></div>
+        <div id="status"></div>
+      </section>
+      <aside id="details"></aside>
+    </div>
+  </section>
+</main>
+<div id="readers" hidden></div>
+<div id="web" hidden>
+  <button class="icon" title="后退" data-do="web-back"><i data-lucide="arrow-left"></i></button>
+  <button class="icon" title="前进" data-do="web-forward"><i data-lucide="arrow-right"></i></button>
+  <button class="icon" title="刷新" data-do="web-reload"><i data-lucide="rotate-cw"></i></button>
+  <input id="address" type="url" aria-label="网页地址" placeholder="输入网址，按 Enter 访问">
+  <button class="outline" title="在系统浏览器中打开" data-do="outside"><i data-lucide="external-link"></i></button>
+  <button class="icon" data-do="web-save" title="收藏网站"><i data-lucide="bookmark-plus"></i></button>
+  <button class="outline" data-do="web-translate"><i data-lucide="languages"></i>翻译</button>
+  <button class="primary" data-do="web-import"><i data-lucide="import"></i>导入当前页面</button>
+</div>
+<div id="drag" hidden>松开鼠标，导入到文献库</div>
+<dialog id="modal"></dialog>
+<div id="menu" hidden></div>
+<div id="toast" hidden role="status"></div>
+</body>
+</html>

@@ -1,0 +1,810 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data: blob:; connect-src 'self'; base-uri 'none'; form-action 'none'">
+  <title>Citeora PDF Viewer</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --reader-ui-scale: 1;
+      --reader-menu-scale: 1;
+      --reader-surround-background: #e7e8ea;
+      --reader-page-background: #ffffff;
+    }
+    html, body {
+      width: 100%;
+      height: 100%;
+      margin: 0;
+      overflow: hidden;
+      background: var(--reader-surround-background);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      user-select: none;
+    }
+    #viewport {
+      box-sizing: border-box;
+      width: 100%;
+      height: 100%;
+      padding: 18px;
+      overflow: auto;
+      /* Direct page requests must settle before a subsequent zoom or tab change. */
+      scroll-behavior: auto;
+      touch-action: pan-x pan-y;
+    }
+    #pages {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 18px;
+      min-width: min-content;
+    }
+    #pages.spread {
+      display: grid;
+      grid-template-columns: repeat(2, max-content);
+      justify-content: center;
+      align-items: start;
+      column-gap: 14px;
+      row-gap: 18px;
+    }
+    .page-shell {
+      position: relative;
+      flex: none;
+      background: var(--reader-page-background);
+      box-shadow: 0 2px 12px rgba(0, 0, 0, 0.17);
+    }
+    .page-shell canvas {
+      display: block;
+      background: var(--reader-page-background);
+    }
+    .pdf-annotation-layer {
+      position: absolute;
+      inset: 0;
+      z-index: 4;
+      overflow: hidden;
+      pointer-events: none;
+    }
+    /* Links inside PDF annotation layer must be clickable */
+    .pdf-annotation-layer a,
+    .pdf-annotation-layer .linkAnnotation {
+      pointer-events: auto;
+    }
+    .pdf-annotation-layer .linkAnnotation > a {
+      position: absolute;
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+    .pdf-annotation-layer .linkAnnotation:hover {
+      opacity: 0.2;
+      background: rgba(255, 255, 0, 1);
+    }
+    .pdf-annotation-layer .pdf-link-annotation:hover {
+      background: rgba(255, 255, 0, 0.2);
+    }
+    /* When using annotation tools, PDF links should not intercept pointer events */
+    .page-shell.tool-note .pdf-annotation-layer,
+    .page-shell.tool-text .pdf-annotation-layer,
+    .page-shell.tool-area .pdf-annotation-layer,
+    .page-shell.tool-ink .pdf-annotation-layer,
+    .page-shell.editing-annotation .pdf-annotation-layer {
+      z-index: 0;
+      pointer-events: none !important;
+    }
+    .page-shell.tool-note .pdf-annotation-layer a,
+    .page-shell.tool-text .pdf-annotation-layer a,
+    .page-shell.tool-area .pdf-annotation-layer a,
+    .page-shell.tool-ink .pdf-annotation-layer a,
+    .page-shell.editing-annotation .pdf-annotation-layer a,
+    .page-shell.tool-note .pdf-annotation-layer .linkAnnotation,
+    .page-shell.tool-text .pdf-annotation-layer .linkAnnotation,
+    .page-shell.tool-area .pdf-annotation-layer .linkAnnotation,
+    .page-shell.tool-ink .pdf-annotation-layer .linkAnnotation,
+    .page-shell.editing-annotation .pdf-annotation-layer .linkAnnotation {
+      pointer-events: none !important;
+    }
+    .text-layer {
+      position: absolute;
+      inset: 0;
+      z-index: 3;
+      overflow: hidden;
+      line-height: 1;
+      text-align: initial;
+      text-size-adjust: none;
+      transform-origin: 0 0;
+      user-select: text;
+      cursor: text;
+    }
+    .text-layer :is(span, br) {
+      position: absolute;
+      color: transparent;
+      white-space: pre;
+      transform-origin: 0 0;
+      user-select: text;
+      cursor: text;
+    }
+    /* PDF.js uses zero-height marked-content wrappers and positioned BR nodes.
+       Without these rules Chromium paints their selection boxes through page whitespace. */
+    .text-layer span.markedContent {
+      top: 0;
+      height: 0;
+    }
+    .text-layer ::selection {
+      color: transparent;
+      background: transparent;
+    }
+    .text-layer br::selection {
+      background: transparent;
+    }
+    .selection-preview-layer {
+      position: absolute;
+      inset: 0;
+      z-index: 3;
+      overflow: hidden;
+      pointer-events: none;
+    }
+    .selection-preview {
+      position: absolute;
+      box-sizing: border-box;
+      border-radius: 1px;
+      background: rgba(113, 173, 253, 0.42);
+    }
+    .page-shell.tool-note .text-layer,
+    .page-shell.tool-text .text-layer,
+    .page-shell.tool-area .text-layer,
+    .page-shell.tool-ink .text-layer {
+      pointer-events: none;
+    }
+    .annotation-layer {
+      position: absolute;
+      inset: 0;
+      z-index: 1;
+      overflow: hidden;
+      touch-action: none;
+      cursor: default;
+      pointer-events: none;
+    }
+    .page-shell.tool-note .annotation-layer,
+    .page-shell.tool-text .annotation-layer,
+    .page-shell.tool-area .annotation-layer,
+    .page-shell.tool-ink .annotation-layer {
+      z-index: 3;
+      pointer-events: auto;
+    }
+    .page-shell.editing-annotation .annotation-layer {
+      z-index: 4;
+      pointer-events: none;
+    }
+    .annotation-layer.tool-highlight { cursor: text; }
+    .annotation-layer.tool-text { cursor: text; }
+    .annotation-layer.tool-note { cursor: crosshair; }
+    .annotation-layer.tool-area { cursor: crosshair; }
+    .annotation-layer.tool-ink { cursor: crosshair; }
+    .search-highlight-layer {
+      position: absolute;
+      inset: 0;
+      z-index: 2;
+      overflow: hidden;
+      pointer-events: none;
+    }
+    .search-highlight {
+      position: absolute;
+      box-sizing: border-box;
+      border-radius: 1px;
+      background: rgba(255, 233, 0, 0.4);
+    }
+    .search-highlight.current {
+      background: rgba(255, 152, 0, 0.6);
+    }
+    .annotation {
+      position: absolute;
+      box-sizing: border-box;
+      pointer-events: auto;
+    }
+    .annotation.selected {
+      outline: 2px solid #0a59f7;
+      outline-offset: 2px;
+    }
+    .annotation.text-highlight {
+      border-radius: 1px;
+    }
+    #annotation-context-menu {
+      position: fixed;
+      z-index: 80;
+      box-sizing: border-box;
+      width: 232px;
+      padding: 10px;
+      border: 1px solid rgba(35, 42, 53, 0.12);
+      border-radius: 8px;
+      background: #fff;
+      box-shadow: 0 8px 26px rgba(21, 28, 39, 0.22);
+      color: #343a45;
+      font-size: 12px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei UI", sans-serif;
+      transform: scale(var(--reader-menu-scale));
+      transform-origin: left top;
+      user-select: none;
+    }
+    #annotation-context-menu[hidden] { display: none; }
+    .annotation-menu-title {
+      overflow: hidden;
+      margin-bottom: 8px;
+      color: #343a45;
+      font-size: 12px;
+      font-weight: 600;
+      line-height: 16px;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .annotation-menu-colors {
+      display: flex;
+      align-items: center;
+      justify-content: flex-start;
+      gap: 7px;
+      margin-bottom: 8px;
+    }
+    .annotation-menu-color {
+      box-sizing: border-box;
+      width: 20px;
+      height: 20px;
+      padding: 0;
+      border: 2px solid transparent;
+      border-radius: 50%;
+      outline: none;
+      cursor: pointer;
+    }
+    .annotation-menu-color.active {
+      border-color: #0a59f7;
+      box-shadow: 0 0 0 2px #fff inset;
+    }
+    .annotation-menu-delete {
+      width: 100%;
+      height: 30px;
+      border: 0;
+      border-radius: 6px;
+      background: #fff0f0;
+      color: #d92d36;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .annotation-menu-options {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      margin-bottom: 8px;
+      padding-top: 8px;
+      border-top: 1px solid #e4e7eb;
+    }
+    .annotation-menu-option-row {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+    }
+    .annotation-menu-option-label {
+      min-width: 34px;
+      color: #656d78;
+      font-size: 11px;
+    }
+    .annotation-style-slider {
+      position: relative;
+      width: 170px;
+      height: 28px;
+    }
+    .annotation-style-ramp {
+      position: absolute;
+      inset: 5px 4px 5px 4px;
+      background: #8a929d;
+      clip-path: polygon(0 58%, 100% 4%, 100% 96%, 0 68%);
+      pointer-events: none;
+    }
+    .annotation-style-range {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 28px;
+      margin: 0;
+      appearance: none;
+      -webkit-appearance: none;
+      background: transparent;
+      cursor: pointer;
+    }
+    .annotation-style-range::-webkit-slider-runnable-track {
+      height: 28px;
+      background: transparent;
+    }
+    .annotation-style-range::-webkit-slider-thumb {
+      width: 15px;
+      height: 15px;
+      margin-top: 6px;
+      appearance: none;
+      -webkit-appearance: none;
+      border: 2px solid #0a59f7;
+      border-radius: 50%;
+      background: #fff;
+      box-shadow: 0 1px 4px rgba(0, 0, 0, 0.22);
+    }
+    .annotation.text {
+      min-width: 18px;
+      max-width: 70%;
+      padding: 1px 2px;
+      border: 0;
+      border-radius: 1px;
+      color: #ef5350;
+      font-size: 24px;
+      line-height: 1.2;
+      text-align: left;
+      white-space: pre-wrap;
+      word-break: break-word;
+      background: transparent;
+      box-shadow: none;
+      outline: none;
+    }
+    .annotation.text[contenteditable="true"] {
+      min-width: 80px;
+      outline: 1px dashed #0a59f7;
+      outline-offset: 3px;
+      cursor: text;
+    }
+    .annotation.text[contenteditable="true"]:empty::before {
+      content: attr(data-placeholder);
+      color: #8b929c;
+    }
+    .annotation.note {
+      width: 19px;
+      height: 19px;
+      border: 1.5px solid #2f3136;
+      border-radius: 2px;
+      background: #ffe36a;
+      color: transparent;
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.15);
+      outline: none;
+    }
+    .annotation.note.selected {
+      outline: none;
+    }
+    .annotation.note::after {
+      content: "";
+      position: absolute;
+      right: -1px;
+      bottom: -1px;
+      width: 34%;
+      height: 34%;
+      box-sizing: border-box;
+      border-top: 1.5px solid #2f3136;
+      border-left: 1.5px solid #2f3136;
+      background: #fff5ba;
+      clip-path: polygon(0 0, 100% 100%, 0 100%);
+    }
+    .annotation.area {
+      min-width: 4px;
+      min-height: 4px;
+      border: 2px solid currentColor;
+      border-radius: 0;
+      background: transparent;
+      outline: none;
+    }
+    .annotation.area.selected {
+      outline: none;
+    }
+    .area-resize-handle {
+      position: absolute;
+      width: 8px;
+      height: 8px;
+      background: #fff;
+      border: 1.5px solid #0a59f7;
+      border-radius: 1px;
+      pointer-events: auto;
+      z-index: 5;
+    }
+    .area-resize-handle[data-dir="nw"] { top: -5px; left: -5px; cursor: nw-resize; }
+    .area-resize-handle[data-dir="n"]  { top: -5px; left: 50%; margin-left: -4px; cursor: n-resize; }
+    .area-resize-handle[data-dir="ne"] { top: -5px; right: -5px; cursor: ne-resize; }
+    .area-resize-handle[data-dir="w"]  { top: 50%; margin-top: -4px; left: -5px; cursor: w-resize; }
+    .area-resize-handle[data-dir="e"]  { top: 50%; margin-top: -4px; right: -5px; cursor: e-resize; }
+    .area-resize-handle[data-dir="sw"] { bottom: -5px; left: -5px; cursor: sw-resize; }
+    .area-resize-handle[data-dir="s"]  { bottom: -5px; left: 50%; margin-left: -4px; cursor: s-resize; }
+    .area-resize-handle[data-dir="se"] { bottom: -5px; right: -5px; cursor: se-resize; }
+    .annotation.ink {
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+    }
+    #note-editor {
+      position: fixed;
+      z-index: 95;
+      box-sizing: border-box;
+      width: 230px;
+      border: 1px solid rgba(35, 42, 53, 0.18);
+      border-radius: 8px;
+      background: #fff;
+      box-shadow: 0 8px 24px rgba(21, 28, 39, 0.24);
+      color: #343a45;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei UI", sans-serif;
+      transform: scale(var(--reader-menu-scale));
+      transform-origin: left top;
+    }
+    #note-editor[hidden] { display: none; }
+    .note-editor-header {
+      display: flex;
+      height: 30px;
+      align-items: center;
+      gap: 7px;
+      padding: 0 8px;
+      border-bottom: 1px solid #e2e5e9;
+      font-size: 12px;
+      font-weight: 600;
+    }
+    .note-editor-swatch {
+      width: 13px;
+      height: 13px;
+      border: 1px solid #bd9b00;
+      border-radius: 2px;
+      background: #ffd400;
+    }
+    #note-editor-close {
+      width: 24px;
+      height: 24px;
+      margin-left: auto;
+      padding: 0;
+      border: 0;
+      border-radius: 4px;
+      background: transparent;
+      color: #606873;
+      font-size: 17px;
+      cursor: pointer;
+    }
+    #note-editor-close:hover { background: #e8f0ff; }
+    #note-editor-text {
+      display: block;
+      box-sizing: border-box;
+      width: 100%;
+      height: 100px;
+      padding: 8px;
+      border: 0;
+      outline: none;
+      resize: vertical;
+      background: transparent;
+      color: #343a45;
+      font: 12px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei UI", sans-serif;
+    }
+    #reader-sidebar {
+      position: fixed;
+      top: 0;
+      left: 0;
+      bottom: 0;
+      z-index: 70;
+      display: flex;
+      flex-direction: column;
+      box-sizing: border-box;
+      width: min(calc(264px * var(--reader-menu-scale)), 82vw);
+      border-right: 1px solid rgba(35, 42, 53, 0.14);
+      background: #f7f8fa;
+      box-shadow: 6px 0 18px rgba(21, 28, 39, 0.10);
+      color: #343a45;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei UI", sans-serif;
+    }
+    #reader-sidebar[hidden] { display: none; }
+    .reader-sidebar-header {
+      display: flex;
+      align-items: center;
+      gap: calc(6px * var(--reader-menu-scale));
+      padding: calc(10px * var(--reader-menu-scale)) calc(12px * var(--reader-menu-scale)) calc(6px * var(--reader-menu-scale));
+    }
+    .reader-sidebar-tab {
+      flex: 1 1 0;
+      min-width: 0;
+      border: 0;
+      padding: calc(5px * var(--reader-menu-scale)) 0;
+      border-radius: calc(6px * var(--reader-menu-scale));
+      background: transparent;
+      color: #656d78;
+      font-size: calc(12px * var(--reader-menu-scale));
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .reader-sidebar-tab.active {
+      background: #e3e8f0;
+      color: #1f66d0;
+    }
+    #reader-sidebar-close {
+      flex: none;
+      border: 0;
+      background: transparent;
+      color: #606873;
+      font-size: calc(15px * var(--reader-menu-scale));
+      line-height: 1;
+      cursor: pointer;
+      padding: calc(3px * var(--reader-menu-scale)) calc(7px * var(--reader-menu-scale));
+      border-radius: calc(4px * var(--reader-menu-scale));
+    }
+    #reader-sidebar-close:hover { background: #e8f0ff; }
+    .reader-sidebar-body {
+      flex: 1 1 auto;
+      min-height: 0;
+      overflow-y: auto;
+      overflow-x: hidden;
+      padding: 0 calc(6px * var(--reader-menu-scale)) calc(10px * var(--reader-menu-scale));
+    }
+    .outline-empty {
+      padding: calc(14px * var(--reader-menu-scale)) calc(6px * var(--reader-menu-scale));
+      color: #8b929c;
+      font-size: calc(12px * var(--reader-menu-scale));
+    }
+    .outline-row {
+      display: flex;
+      align-items: center;
+      gap: calc(4px * var(--reader-menu-scale));
+      width: 100%;
+      box-sizing: border-box;
+      border: 0;
+      background: transparent;
+      color: #343a45;
+      font-size: calc(12px * var(--reader-menu-scale));
+      line-height: 1.35;
+      text-align: left;
+      cursor: pointer;
+      padding: calc(4px * var(--reader-menu-scale)) calc(6px * var(--reader-menu-scale));
+      border-radius: calc(4px * var(--reader-menu-scale));
+    }
+    .outline-row:hover { background: #e8ecf2; }
+    .outline-row.current { background: #dbe7fb; }
+    .outline-row.external { color: #8b929c; cursor: default; }
+    .outline-title {
+      flex: 1 1 auto;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .outline-page {
+      flex: none;
+      color: #8b929c;
+      font-size: calc(10px * var(--reader-menu-scale));
+    }
+    .thumb-grid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: calc(10px * var(--reader-menu-scale));
+      padding-top: calc(4px * var(--reader-menu-scale));
+    }
+    /* display:grid overrides the [hidden] attribute's UA style */
+    .thumb-grid[hidden] { display: none; }
+    .thumb-item {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: calc(4px * var(--reader-menu-scale));
+      cursor: pointer;
+      min-width: 0;
+    }
+    .thumb-canvas-box {
+      position: relative;
+      width: 100%;
+      border-radius: calc(3px * var(--reader-menu-scale));
+      overflow: hidden;
+      background: #fff;
+      box-shadow: 0 1px 4px rgba(21, 28, 39, 0.18);
+      border: 2px solid transparent;
+      box-sizing: border-box;
+    }
+    .thumb-item.current .thumb-canvas-box { border-color: #0a59f7; }
+    .thumb-canvas-box canvas {
+      display: block;
+      width: 100%;
+      height: auto;
+    }
+    .thumb-label {
+      font-size: calc(10px * var(--reader-menu-scale));
+      color: #656d78;
+      line-height: 1;
+    }
+    #page-indicator {
+      position: fixed;
+      left: 50%;
+      bottom: calc(18px * var(--reader-ui-scale));
+      z-index: 60;
+      padding: calc(5px * var(--reader-ui-scale)) calc(13px * var(--reader-ui-scale));
+      border-radius: 999px;
+      background: rgba(30, 34, 40, 0.74);
+      color: #fff;
+      font-size: calc(12px * var(--reader-ui-scale));
+      font-weight: 600;
+      letter-spacing: 0.03em;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      opacity: 0;
+      transition: opacity 0.35s ease;
+      pointer-events: none;
+      transform: translateX(-50%);
+      white-space: nowrap;
+    }
+    .page-edge-zone {
+      position: fixed;
+      top: 22%;
+      height: 56%;
+      width: 26px;
+      z-index: 26;
+      background: transparent;
+      border: 0;
+      padding: 0;
+      cursor: pointer;
+      outline: none;
+      user-select: none;
+    }
+    .page-edge-zone[hidden] { display: none; }
+    #page-edge-prev { left: 0; }
+    #page-edge-next { right: 0; }
+    #page-edge-prev:hover { background: linear-gradient(to right, rgba(21,28,39,0.10), transparent); }
+    #page-edge-next:hover { background: linear-gradient(to left, rgba(21,28,39,0.10), transparent); }
+    #reader-sidebar-follow {
+      flex: none;
+      border: 0;
+      padding: calc(4px * var(--reader-menu-scale)) calc(8px * var(--reader-menu-scale));
+      border-radius: calc(6px * var(--reader-menu-scale));
+      background: transparent;
+      color: #8b929c;
+      font-size: calc(11px * var(--reader-menu-scale));
+      font-weight: 600;
+      cursor: pointer;
+    }
+    #reader-sidebar-follow.active {
+      background: #e3e8f0;
+      color: #1f66d0;
+    }
+    #status {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: #666;
+      font-size: 15px;
+      font-weight: 500;
+      letter-spacing: 0.01em;
+      background: var(--reader-surround-background);
+      z-index: 20;
+    }
+    #selection-actions, #reader-sidebar {
+      --panel: #fff;
+      --fg: #202c42;
+      --hint: #576579;
+      --line: #dee5ef;
+      --tint: #eaf2ff;
+      --primary: #0a59ed;
+      background: var(--panel);
+      color: var(--fg);
+      font-size: 14px;
+    }
+    #selection-actions:not([hidden]) {
+      display: flex; position: fixed; z-index: 80; align-items: center;
+      padding: 4px; max-width: calc(100vw - 22px); flex-wrap: wrap;
+      border: 1px solid var(--line); border-radius: 12px;
+      box-shadow: 0 4px 16px rgba(0, 25, 64, .18);
+    }
+    #selection-actions button {
+      font: inherit; color: inherit; border: 0; border-radius: 8px;
+      background: none; min-height: 36px; min-width: 40px; padding: 0 9px; cursor: pointer;
+    }
+    #selection-actions button:hover, #reader-sidebar .reader-sidebar-tab.active,
+    #reader-sidebar .mark-card:hover {
+      color: var(--primary); background: var(--tint);
+    }
+    #selection-actions button[data-action="textHighlight"] { color: var(--primary); }
+    #reader-sidebar { width: min(312px, 92vw); }
+    #reader-sidebar.marks { left: auto; right: 0; border-left: 1px solid var(--line); box-shadow: none; }
+    #reader-sidebar .reader-sidebar-tab {
+      font-size: 13px; color: var(--hint); flex: 1 1 auto; min-height: 34px;
+    }
+    #reader-sidebar .reader-sidebar-header { gap: 4px; padding: 8px; }
+    #reader-sidebar .outline-row, #reader-sidebar .outline-empty, #reader-sidebar-close { color: var(--fg); }
+    #reader-sidebar .outline-row:hover, #reader-sidebar .outline-row.current { background: var(--tint); }
+    #reader-sidebar [hidden] { display: none !important; }
+    #mark-filters { display: flex; gap: 6px; padding: 2px 12px 12px; }
+    #mark-filters select {
+      min-width: 0; flex: 1; background: var(--panel); color: var(--fg);
+      border: 1px solid var(--line); border-radius: 8px; font-size: 13px; min-height: 34px;
+    }
+    #mark-list { padding: 0 14px 12px; }
+    .mark-card {
+      display: block; border: 0; border-top: 1px solid var(--line);
+      text-align: left; font: inherit; line-height: 1.5; color: inherit;
+      background: none; cursor: pointer; width: 100%; padding: 12px 4px;
+    }
+    .mark-card small { display: flex; justify-content: space-between; color: var(--hint); font-size: 13px; }
+    .mark-card .mark-detail {
+      display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4;
+      overflow: hidden; overflow-wrap: anywhere; margin-top: 7px;
+      padding-left: 10px; border-left: 4px solid var(--mark-color);
+    }
+    .mark-card small span:first-child::before {
+      display: inline-block; content: ""; width: 11px; height: 11px; margin-right: 6px;
+      background: var(--mark-color); border-radius: 3px;
+    }
+    .mark-focus { outline: 2px solid #3777ef !important; outline-offset: 2px; }
+    @media (min-width:720px) {
+      #reader-sidebar.marks { width: clamp(230px, 28vw, 320px); }
+      #viewport.with-marks { width: calc(100% - clamp(230px, 28vw, 320px)); }
+    }
+    @media (max-width:719px) {
+      #reader-sidebar.marks { top: auto; width: 100%; height: 74%; border-radius: 16px 16px 0 0; box-shadow: 0 -3px 18px #18243c26; }
+      #selection-actions button { font-size: 13px; padding: 0 6px; }
+    }
+    @media (pointer:coarse) {
+      #selection-actions button, #reader-sidebar .reader-sidebar-tab,
+      #mark-filters select, #reader-sidebar-close { min-height: 44px; }
+    }
+    @media (prefers-color-scheme: dark) {
+      #selection-actions, #reader-sidebar {
+        --panel: #20252e; --fg: #efefef; --hint: #afbdd1;
+        --line: #394252; --tint: #1d3a60; --primary: #89baff;
+      }
+    }
+    body.reader-focus #viewport.with-marks { width: 100%; }
+    body.reader-focus #reader-sidebar { display: none; }
+    /* A docked panel keeps the entire paper visible on a desktop. */
+    @media (min-width:720px) {
+      body:not(.reader-focus) #viewport.with-outline {
+        margin-left: min(312px, 30vw); width: calc(100% - min(312px, 30vw));
+      }
+      #reader-sidebar:not(.marks) { width: min(312px, 30vw); box-shadow: none; }
+    }
+    @media (pointer:fine) { .page-edge-zone { display:none } }
+    body.night { color-scheme: dark; }
+    body.night #status { color: #c3cedf; }
+    body.night #annotation-context-menu, body.night #note-editor { background: #272e39; color: #eee; }
+    body.night :is(.annotation-menu-title, #note-editor-text, #note-editor-page, #note-editor-close) { color: #eee; }
+    body.night :is(#reader-sidebar, #selection-actions) {
+      --panel: #20252e; --fg: #efefef; --hint: #afbdd1;
+      --line: #394252; --tint: #1d3a60; --primary: #89baff;
+    }
+  </style>
+</head>
+<body>
+  <div id="viewport"><div id="pages"></div></div>
+  <div id="status">正在加载 PDF…</div>
+  <div id="annotation-context-menu" hidden>
+    <div id="annotation-menu-title" class="annotation-menu-title"></div>
+    <div id="annotation-menu-colors" class="annotation-menu-colors"></div>
+    <div id="annotation-menu-options" class="annotation-menu-options" hidden></div>
+    <button id="annotation-menu-delete" class="annotation-menu-delete" type="button">删除标注</button>
+  </div>
+  <div id="note-editor" hidden>
+    <div class="note-editor-header">
+      <span id="note-editor-swatch" class="note-editor-swatch"></span>
+      <span id="note-editor-page">便笺</span>
+      <button id="note-editor-close" type="button" aria-label="关闭">×</button>
+    </div>
+    <textarea id="note-editor-text" placeholder="添加评论"></textarea>
+  </div>
+  <div id="selection-actions" hidden>
+    <button data-action="copy" type="button">复制</button>
+    <button data-action="translate" type="button" hidden>翻译</button>
+    <button data-action="textHighlight" type="button">高亮</button>
+    <button data-action="underline" type="button">下划线</button>
+    <button data-action="strikeout" type="button">删除线</button>
+    <button data-action="note" type="button">批注</button>
+  </div>
+  <aside id="reader-sidebar" hidden>
+    <div class="reader-sidebar-header">
+      <button id="sidebar-tab-outline" class="reader-sidebar-tab" type="button">目录</button>
+      <button id="sidebar-tab-thumbs" class="reader-sidebar-tab" type="button">缩略图</button>
+      <button id="sidebar-tab-marks" class="reader-sidebar-tab" type="button">标注</button>
+      <button id="reader-sidebar-follow" class="active" type="button">跟随</button>
+      <button id="reader-sidebar-close" type="button" aria-label="关闭">×</button>
+    </div>
+    <div id="outline-tree" class="reader-sidebar-body"></div>
+    <div id="thumb-grid" class="reader-sidebar-body thumb-grid" hidden></div>
+    <div id="mark-filters" hidden>
+      <select id="mark-kind"></select>
+      <select id="mark-color"></select>
+    </div>
+    <div id="mark-list" class="reader-sidebar-body" hidden></div>
+  </aside>
+  <button id="page-edge-prev" class="page-edge-zone" type="button" hidden aria-label="Previous page"></button>
+  <button id="page-edge-next" class="page-edge-zone" type="button" hidden aria-label="Next page"></button>
+  <div id="page-indicator">1</div>
+  <script src="pdf.min.js"></script>
+  <script src="pdf_selection_engine.js"></script>
+  <script src="viewer.js"></script>
+</body>
+</html>

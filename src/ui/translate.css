@@ -1,0 +1,15 @@
+.trForm .dialogBody { gap: 13px; }
+.trForm .dialogBody b { font-size: 14px; font-weight: 600; }
+.trForm .trLanguages { display: flex; gap: 13px; align-items: end; }
+.trForm .trLanguages label { flex: 1; }
+.trForm .trLanguages button { height: 36px; color: var(--accent); }
+.trForm .trLabel { margin-bottom: 4px; }
+.trForm textarea { display: block; resize: vertical; }
+.trForm #trResult { background: var(--side); }
+.trForm #trMemory, .trForm #trServiceInfo { margin-top: -7px; }
+.trForm .error:empty { display: none; }
+@media (max-height: 760px) {
+  .trForm .dialogBody { gap: 10px; padding-block: 12px; }
+  .trForm :is(.dialogTitle,footer) { padding-block: 10px; }
+  .trForm textarea { height: 15vh; }
+}

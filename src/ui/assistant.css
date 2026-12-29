@@ -1,0 +1,43 @@
+dialog:has(.aiForm) { width: min(860px, 93vw); }
+dialog:has(.aiForm #aiWorkspace[hidden]) { width: min(500px, 93vw); }
+.aiSettings { display:flex; flex-direction:column; gap:14px; }
+.aiForm .dialogBody { gap:6px; padding:15px 21px; }
+.aiForm #formError:empty { display:none; }
+.aiForm footer { padding:11px 21px; }
+.aiModel { max-width:55%; }
+#aiWorkspace { display:flex; flex-direction:column; gap:12px; min-height:0; }
+.aiSource svg { color:var(--muted); }
+.aiSource select { width:auto; max-width:210px; padding:5px 8px; }
+.aiSource #aiHistory { width:145px; }
+.aiTasks { gap:6px; flex-wrap:wrap; }
+.aiTasks button { padding-inline:10px; color:var(--muted); }
+.aiTasks button[aria-pressed=true] { background:var(--active); color:var(--accent); font-weight:600; }
+.aiQuestion { display:flex; flex-direction:column; gap:5px; }
+.aiQuestion #aiPrompt { flex-shrink:0; min-height:65px; height:82px; max-height:145px; }
+.aiPreviewBar button.link { padding-left:0; }
+#aiContextState { text-align:right; overflow-wrap:anywhere; }
+#aiContextState.aiNotice { color:var(--warn); }
+.aiAnswer { border:1px solid var(--line); border-radius:10px; overflow:hidden; flex:1 1 clamp(145px,33vh,420px); display:flex; flex-direction:column; min-height:145px; }
+.aiAnswerBar { padding:6px 13px; background:var(--side); border-bottom:1px solid var(--line); }
+.aiAnswerBar h3 { font-size:13px; }
+.aiAnswerBar button.link { font-size:12px; }
+#aiOutput { white-space:pre-wrap; padding:14px 16px; overflow:auto; line-height:1.8; font-size:14px; flex:1; min-height:0; }
+#aiOutput.aiWaiting { display:grid; place-items:center; color:var(--muted); font-size:13px; text-align:center; }
+#aiOutput.aiTree { white-space:normal; }
+.aiTree > .aiBranch { margin-bottom:8px; }
+.aiBranch > summary { cursor:pointer; color:var(--text); font-weight:550; border-radius:6px; padding:3px 7px; }
+.aiBranch > summary::marker { color:var(--muted); font-size:12px; }
+.aiBranch > summary:hover { background:var(--hover); }
+.aiTree > .aiBranch > summary, .aiTree > .aiBranch > span { background:var(--active); color:var(--accent); font-weight:600; }
+.aiBranch > span { display:inline-block; padding:2px 8px; border-radius:5px; }
+.aiChildren { border-left:1px solid var(--line); margin:4px 0 4px 13px; padding-left:15px; }
+.aiChildren > .aiBranch { position:relative; margin:3px 0; }
+.aiChildren > .aiBranch::before { content:""; position:absolute; left:-15px; top:14px; width:13px; border-top:1px solid var(--line); }
+.aiDisclosure { overflow-wrap:anywhere; }
+@media (max-height:740px) {
+  #aiWorkspace { gap:7px; }
+  .aiForm .dialogBody { padding:10px 17px; }
+  .aiForm .dialogTitle { padding-block:8px; }
+  .aiForm footer { padding-block:8px; }
+  :lang(zh) .aiQuestion #aiPrompt { height:66px; }
+}

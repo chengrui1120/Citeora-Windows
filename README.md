@@ -1,0 +1,116 @@
+# Citeora for Windows
+
+**2.5.1 · Windows x64 · [GNU AGPL v3](LICENSE)**
+
+Citeora 是一款以本地文库为中心的学术文献管理器。你可以把 PDF 和书目文件拖入文库，按分类和标签整理，在阅读时做批注、记笔记，再按需要导出引用或备份整库。文献、附件和阅读记录保存在本机，跨设备同步可按需开启。
+
+[使用指南](docs/使用指南.md) · [工程说明](docs/工程说明.md) · [开发环境](#开发环境) · [构建安装包](#构建安装包) · [测试与验收](#测试与验收) · [Citeora 项目](https://github.com/chengrui1120/Citeora)
+
+![Citeora 的三栏文库界面，左侧管理分类和订阅，中间添加文献，右侧提供快捷操作](docs/screenshots/home.png)
+
+## 主要功能
+
+| 场景 | 支持的操作 |
+| --- | --- |
+| 建立文库 | 导入 PDF、BibTeX、RIS、CSL JSON、EndNote XML 和 Zotero RDF。按 DOI、arXiv 编号或标题补全文献信息 |
+| 阅读与写作 | 多标签阅读、文本检索、高亮、手写批注、笔记和阅读进度。导出 GB/T 7714、APA、BibTeX 等格式的引用 |
+| 跟踪新文章 | 添加 RSS 或 Atom 订阅。应用运行期间每小时检查一次，也可手动刷新，支持 Windows 通知和应用内提醒 |
+| 翻译与 AI | 翻译标题、摘要和 PDF 选区。使用配置的服务提问、总结或比较多篇文献，发送前可核对材料 |
+| 备份与同步 | 导入和导出 `.citeora` 备份。Windows 设备间支持 WebDAV 和本机同步文件夹，与鸿蒙版双向同步使用 WebDAV |
+
+跨平台 WebDAV 可同步文献、主 PDF、分类、标签、笔记、批注和阅读进度。附加 PDF 请用整库备份迁移。华为云空间入口用于导入，不能保证能读取鸿蒙应用的专用云目录。首次双向同步前请分别备份两端文库，详见[同步方式与限制](docs/使用指南.md#选择导入或同步方式)。
+
+## 安装与卸载
+
+拿到 Windows 安装包后，双击 `Citeora-Setup-2.5.1-x64.exe`，按向导选择目录。安装包自带运行环境，日常使用无需安装 Node.js。未签名的本地构建可能显示“未知发布者”。
+
+安装后可在「设置 → 帮助与关于」查看版本、打开使用说明或访问 GitHub 仓库。[查看帮助页截图](docs/screenshots/about.png)
+
+默认文库位于 `%APPDATA%\Citeora\Library`。从 Windows「设置 → 应用 → 已安装的应用」卸载会保留文库。换电脑前，建议在「设置 → 导入与导出」导出完整备份。
+
+## 工程结构
+
+这是独立的 Windows 桌面工程。应用使用 Electron，主进程以 CommonJS 编写，界面使用原生 JavaScript 模块、HTML 和 CSS。SQLite 通过 `node:sqlite` 访问，PDF.js 资源随应用一起打包。常规开发和构建不依赖鸿蒙工程。
+
+| 路径 | 职责 |
+| --- | --- |
+| [src/main.cjs](src/main.cjs) | 启动桌面窗口，管理文库、文件选择、网页视图和进程间调用 |
+| [src/preload.cjs](src/preload.cjs) | 向本地界面提供调用入口以及导入进度、订阅和同步事件 |
+| [src/core/](src/core/) | SQLite 文库、元数据、引用格式、备份、翻译、订阅、阅读记录与云同步 |
+| [src/ui/](src/ui/) | 三栏文库、PDF 阅读器、标签页、设置、中英文界面与使用说明 |
+| [build/](build/) | 应用图标、安装提示和生成第三方声明的脚本 |
+| [test/](test/) | 单元测试、桌面测试、模拟服务、兼容性样例和安装包校验脚本 |
+| [package.json](package.json) | 程序入口、版本、npm 命令、electron-builder 与 NSIS 配置 |
+| [docs/](docs/) | 使用指南、工程说明与界面截图 |
+
+参阅[工程说明](docs/工程说明.md)了解文库读写、备份任务、云同步和阅读记录的实现，以及各模块对应的测试。
+
+## 开发环境
+
+推荐在 Windows x64 上使用 Node.js 24 或 26、npm 和 PowerShell 7。本版使用 Windows 11 x64、Node.js 26.13.1、npm 11.20.0 验证。依赖版本由 [package-lock.json](package-lock.json) 固定。首次安装及打包需要下载 npm 依赖、Electron 运行文件和 NSIS 工具。
+
+下载或解压 Windows 源码，在包含 `package.json` 的目录打开 PowerShell，检查环境并安装依赖。
+
+```powershell
+node --version
+npm --version
+npm ci
+```
+
+### 启动开发版
+
+建议开发时使用独立文库。以下命令将数据放在工程的 `.scratch/dev` 下，方便与日常文库分开。
+
+```powershell
+npm start -- --user-data-dir=.scratch/dev
+```
+
+直接运行 `npm start` 会使用默认文库。结束调试时关闭 Citeora 窗口，即可在同一终端继续构建。若只想生成安装包，可以跳过启动步骤。
+
+## 构建安装包
+
+依赖安装完成后，在工程根目录执行以下命令。它会生成 Windows x64 安装包和解包版，并关闭自动发布。
+
+```powershell
+npm run dist -- --publish never
+```
+
+| 输出 | 用法 |
+| --- | --- |
+| `release/Citeora-Setup-2.5.1-x64.exe` | 可分发的 NSIS 安装程序，文件名随版本号变化 |
+| `release/win-unpacked/Citeora.exe` | 直接启动解包版，运行时须保留整个 `win-unpacked` 目录 |
+| `release/*.exe.blockmap` | 构建工具生成的分块信息，手动安装时只需 EXE |
+
+如果只想检查解包版，可以单独执行 `npm run pack`。两种构建方式都会检查 Electron 运行文件，并运行 [build/notices.cjs](build/notices.cjs) 更新第三方许可声明。
+
+## 测试与验收
+
+```powershell
+npm test
+npm run smoke
+```
+
+`npm test` 运行 Node.js 测试。桌面测试通过 Playwright 启动 Electron，使用临时文库、合成样例和本机服务。运行时会打开测试窗口，请保持 Windows 桌面会话可用。
+
+| 命令 | 验证范围 |
+| --- | --- |
+| `npm run smoke` | 文献、PDF、引用、导入导出和重启恢复 |
+| `npm run test:copy` | 中英文界面、使用说明和 GitHub 仓库链接 |
+| `npm run test:alerts` | 订阅更新、提醒去重和点击定位，系统通知使用模拟对象 |
+| `npm run test:services` | 翻译、AI、本地副本及 Windows 文库同步 |
+| `npm run test:reader-sync` | 阅读进度和批注合并 |
+| `npm run test:dav` | 本机 WebDAV 服务上的跨平台自动同步和冲突处理 |
+| `npm run test:huawei` | 模拟华为授权、云端文件预览和只读导入 |
+| `npm run test:stability`、`npm run test:pdf-load` | 文库导入、导出、订阅读取和多标签 PDF 的资源占用 |
+
+完成 `npm run dist` 后，可在 PowerShell 7 中验证安装包。脚本提取安装内容，对比程序、源码、资源与版本号，运行七套桌面测试，并在 EXE 旁生成 `.sha256` 文件。它不会执行安装向导。
+
+```powershell
+./test/verify-payload.ps1
+```
+
+测试覆盖范围、可选鸿蒙兼容性检查及常见构建问题见[工程说明](docs/工程说明.md#构建排查)。
+
+## 许可证
+
+Windows 版沿用 Citeora 项目的 **GNU Affero General Public License v3.0 only**（`AGPL-3.0-only`）。详见 [LICENSE](LICENSE)。第三方组件保留各自的许可条款，参见 [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt)。

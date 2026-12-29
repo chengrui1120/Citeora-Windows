@@ -1,0 +1,99 @@
+{
+  "name": "citeora-windows",
+  "version": "2.5.1",
+  "productName": "Citeora",
+  "description": "Citeora Windows 学术文献管理器",
+  "author": "周成瑞",
+  "license": "AGPL-3.0-only",
+  "private": true,
+  "main": "src/main.cjs",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test test/*.test.cjs",
+    "dist": "electron-builder --win nsis --x64",
+    "pack": "electron-builder --win dir --x64",
+    "prepack": "node node_modules/electron/install.js && node build/notices.cjs",
+    "predist": "node node_modules/electron/install.js && node build/notices.cjs",
+    "smoke": "node test/smoke.cjs",
+    "test:reader-sync": "node test/reader-smoke.cjs",
+    "test:huawei": "node test/huawei-smoke.cjs",
+    "test:services": "node test/services-smoke.cjs",
+    "test:copy": "node test/copy-smoke.cjs",
+    "test:alerts": "node test/feed-alerts-smoke.cjs",
+    "test:stability": "node test/stability-smoke.cjs",
+    "test:pdf-load": "node test/reader-pressure.cjs",
+    "test:dav": "node test/dav-ui-smoke.cjs"
+  },
+  "build": {
+    "appId": "com.citeora.windows",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "src/**/*",
+      "LICENSE",
+      "README.md",
+      "THIRD-PARTY-NOTICES.txt",
+      "package.json",
+      "!node_modules/lucide/dist/esm/**/*",
+      "!node_modules/lucide/dist/cjs/**/*",
+      "!node_modules/lucide/dist/umd/lucide.js",
+      "!node_modules/lucide/**/*.map"
+    ],
+    "asar": true,
+    "npmRebuild": false,
+    "win": {
+      "target": [
+        "nsis"
+      ],
+      "icon": "build/icon.ico",
+      "artifactName": "Citeora-Setup-${version}-${arch}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowElevation": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "deleteAppDataOnUninstall": false,
+      "installerLanguages": [
+        "zh_CN",
+        "en_US"
+      ],
+      "displayLanguageSelector": false,
+      "language": "2052",
+      "license": "build/notice.txt",
+      "packElevateHelper": false
+    },
+    "extraResources": [
+      {
+        "from": "LICENSE",
+        "to": "LICENSE-Citeora.txt"
+      },
+      {
+        "from": "THIRD-PARTY-NOTICES.txt",
+        "to": "THIRD-PARTY-NOTICES.txt"
+      }
+    ],
+    "electronDist": "node_modules/electron/dist",
+    "electronLanguages": [
+      "en-US",
+      "zh-CN",
+      "zh-TW"
+    ]
+  },
+  "dependencies": {
+    "adm-zip": "0.6.1",
+    "cheerio": "1.2.0",
+    "fast-xml-parser": "5.12.2",
+    "lucide": "1.96.0"
+  },
+  "devDependencies": {
+    "electron": "45.8.2",
+    "electron-builder": "26.18.0",
+    "playwright-core": "1.66.1",
+    "png-to-ico": "3.0.2"
+  }
+}

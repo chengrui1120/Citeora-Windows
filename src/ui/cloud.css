@@ -1,0 +1,70 @@
+.cloudForm .dialogBody { padding-block: 16px; gap: 0; }
+.cloudForm .cloudPanel { display: grid; gap: 14px; }
+.cloudForm .cloudState { border-bottom: 1px solid var(--line); padding-bottom: 12px; gap: 12px; }
+.cloudForm .cloudState > svg { width: 27px; height: 27px; color: var(--accent); }
+.cloudForm #cloudHistory { margin-top: 2px; max-height: 58px; overflow: auto; }
+.cloudForm #cloudHistory:empty, .cloudForm #formError:empty { display: none; }
+.cloudForm fieldset { padding: 0; margin: 0; border: 0; min-width: 0; display: grid; gap: 12px; }
+.cloudForm fieldset[disabled] { opacity: .77; }
+.cloudForm .cloudMethods { display: flex; padding: 3px; gap: 4px; background: var(--side); border-radius: 9px; }
+.cloudForm .cloudMethods button { flex: 1; color: var(--muted); }
+.cloudForm .cloudMethods button[aria-pressed=true] { color: var(--accent); font-weight: 600; background: var(--panel); border-color: var(--line); box-shadow: 0 1px 4px #1027480b; }
+.cloudForm .dialogBody #davFields { gap: 10px 14px; }
+.cloudForm .cloudTargets { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 22px; }
+.cloudForm .cloudTargets input[type=radio] { flex: none; width: 15px; height: 15px; margin: 0; padding: 0; accent-color: var(--blue); cursor: pointer; }
+.cloudForm .cloudTargets label:has(:checked) { color: var(--accent); font-weight: 600; }
+.cloudForm .cloudSchedule { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
+.cloudForm #autoTiming { min-width: 200px; flex: 1; }
+.cloudForm #saveHint { flex: 1 0 100%; }
+.cloudForm #legacyPanel { border-top: 1px solid var(--line); padding-top: 10px; }
+.cloudForm #legacyPanel .hint { font-size: 12px; margin-top: 4px; color: var(--muted); }
+.cloudForm .cloudState .between { flex-wrap: wrap; row-gap: 0; }
+.cloudForm #folderFields .hint { margin-top: 6px; }
+.cloudForm .cloudProbeLine { gap: 12px; }
+.cloudForm .cloudPreview { padding: 10px 13px; }
+.cloudForm .cloudPreview p { font-size: 12px; margin-top: 4px; }
+.cloudForm #cloudDestination { color: var(--text); max-height: 56px; overflow: auto; }
+.cloudForm footer { flex-wrap: wrap; }
+.cloudForm .cloudFeedback { flex: 1 0 100%; min-width: 0; overflow-wrap: anywhere; max-height: 31vh; overflow: auto; }
+.cloudForm .cloudFeedback:has(#cloudMessage:empty):has(#cloudConfirm[hidden]) { display: none; }
+.cloudForm #cloudMessage:not(.error) { color: var(--accent); }
+.cloudForm #cloudWarning { color: var(--text); white-space: pre-line; margin: 4px 0 10px; }
+.cloudForm #cloudConfirm .actions { justify-content: flex-end; }
+.cloudForm #forgetCloud { order: 0; }
+.cloudForm #saveCloud, .cloudForm #runCloud { order: 2; }
+.cloudForm.cloudPending footer > :not(.cloudFeedback) { display: none; }
+.cloudForm.cloudWorking #runCloud svg { animation: cloud-spin 1.6s linear infinite; }
+@keyframes cloud-spin { to { transform: rotate(360deg) } }
+@media (prefers-reduced-motion: reduce) { .cloudForm.cloudWorking #runCloud svg { animation: none; } }
+@media (max-height: 740px) {
+  .cloudForm .dialogBody { padding-block: 12px; }
+  .cloudForm .cloudPanel, .cloudForm fieldset, .cloudForm .dialogBody #davFields { row-gap: 8px; }
+  .cloudForm .dialogTitle, .cloudForm footer { padding-block: 10px; }
+  .cloudForm .cloudState { padding-bottom: 8px; }
+}
+
+.huaweiForm #hwFile { min-width: 0; width: 0; }
+.huaweiForm #hwMessage:empty { display:none; }
+.huaweiForm #hwMessage { font-size:13px; overflow-wrap:anywhere; }
+.huaweiForm #hwMessage:not(.error) { color:var(--accent); }
+.huaweiForm #hwPull { margin-top:10px; }
+.huaweiForm #hwAuto { font-weight:600; color:var(--text); }
+.cloudForm .cloudProbeLine .hint { flex:1; }
+
+.huaweiForm summary { cursor:pointer; color:var(--accent); }
+
+.sourceForm #hfLocation { margin:4px 0; }
+.sourceForm #hfPull { margin-top:12px; }
+.sourceForm #hfAuto, .sourceForm #hfProblems { color:var(--text); font-weight:600; }
+.sourceForm #hfMessage:empty, .sourceForm #hfPreview p:empty { display:none; }
+.sourceForm #hfMessage { font-size:13px; overflow-wrap:anywhere; }
+.sourceForm #hfMessage:not(.error) { color:var(--accent); }
+
+
+.cloudForm #legacyPanel .between { flex-wrap:wrap; gap:6px; }
+.cloudForm #legacyPanel .flex { flex-wrap:wrap; gap:6px; }
+.cloudForm #legacyPanel button { color:var(--accent); }
+.cloudForm #cloudMessage { white-space:pre-line; }
+.cloudForm.cloudPending .cloudFeedback { max-height:48vh; }
+.cloudForm.cloudPending #cloudConfirm .actions { position:sticky;bottom:0;background:var(--panel);padding-top:4px; }
+
