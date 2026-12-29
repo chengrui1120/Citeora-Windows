@@ -1,6 +1,7 @@
 'use strict'
 // Real PDF.js text layers. Alternate columns by row on page one, group
-// each column on page two and interleave prose and graphics on page three.
+// each column on page two, interleave prose and graphics on page three
+// and copy a sentence containing 1-bit image masks on page four.
 const { _electron }=require('playwright-core')
 const { Library }=require('../src/core/library.cjs')
 const assert=require('node:assert/strict')
@@ -9,6 +10,17 @@ const path=require('node:path')
 fs.mkdirSync(path.resolve('.scratch'),{recursive:true})
 const profile=fs.mkdtempSync(path.resolve('.scratch','columns-'))
 const root=path.join(profile,'Library')
+// Hand-drawn synthetic stencils. Keep streams ASCII so the PDF cross-
+// reference offsets below are byte offsets even on Windows.
+function stencil(w,h,draw){
+  const stride=Math.ceil(w/8),pixels=Buffer.alloc(stride*h,255)
+  for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+    if(draw(x,y))pixels[stride*y+(x>>3)]&=~(128>>(x%8))
+  }
+  const hex=pixels.toString('hex')+'>'
+  return '<< /Type /XObject /Subtype /Image /ImageMask true /Width '+w+' /Height '+h+
+    ' /BitsPerComponent 1 /Filter /ASCIIHexDecode /Length '+hex.length+' >>\nstream\n'+hex+'\nendstream'
+}
 function documentBytes(){
   const row=(x,y,s)=>'BT /F 12 Tf 1 0 0 1 '+x+' '+y+' Tm ('+s+') Tj ET\n'
   const left=[],right=[]
@@ -38,12 +50,21 @@ function documentBytes(){
     symbols(320,700,19)+symbols(350,684,14)+symbols(360,668,12)+row(521,668,'(20)')+
     row(305,646,'where')+symbols(330,614,17)+row(521,614,'(21)')+
     row(305,584,'Right final line of text')+row(305,566,'Below the selected paragraph'))
+  // X = 1 is not present in the PDF text layer, even as alternate text.
+  streams.push(row(43,740,'Here')+
+    'q 8.4 0 0 8 77 740 cm /G0 Do Q\nq 8 0 0 2.8 89 741.6 cm /G1 Do Q\n'+
+    'q 4 0 0 8 101 740 cm /G2 Do Q\n'+row(110,740,'is a parame-')+
+    row(43,723,'ter.')+row(43,695,'Outside selection'))
   const objects=[
     '<< /Type /Catalog /Pages 2 0 R >>',
-    '<< /Type /Pages /Count 3 /Kids [4 0 R 5 0 R 6 0 R] >>',
+    '<< /Type /Pages /Count 4 /Kids [4 0 R 5 0 R 6 0 R 7 0 R] >>',
     '<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>',
-    ...[7,8,9].map(i=>'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 840] /Resources << /Font << /F 3 0 R >> >> /Contents '+i+' 0 R >>'),
-    ...streams.map(s=>'<< /Length '+s.length+' >>\nstream\n'+s+'endstream')
+    ...[8,9,10,11].map(i=>'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 840] /Resources << /Font << /F 3 0 R >> '+
+      (i===11?'/XObject << /G0 12 0 R /G1 13 0 R /G2 14 0 R >> ':'')+'>> /Contents '+i+' 0 R >>'),
+    ...streams.map(s=>'<< /Length '+s.length+' >>\nstream\n'+s+'endstream'),
+    stencil(74,71,(x,y)=>y<5||y>65?x<30||x>42:Math.abs(x-15-y*0.64)<6||Math.abs(x-57+y*0.7)<3),
+    stencil(69,24,(_,y)=>y<4||y>19),
+    stencil(35,69,(x,y)=>y>63||(x>12&&x<22)||(y<10&&x>=19-y*2.7&&x<22))
   ]
   let data='%PDF-1.4\n',table='xref\n0 '+(objects.length+1)+'\n0000000000 65535 f \n'
   for(const [i,obj] of objects.entries()){
@@ -162,9 +183,7 @@ async function checkMarginDrags(){
   assert.deepEqual(await drag(1,0,left),down)
   await drag(2,3,'Right 5 text in the second column\nRight 6 text in the second column')
 }
-async function checkClipboard(){
-  const chosen=await select(1,'Right 6',0,'ter remain stable.',17)
-  const raw='Right 6 text in the second column\nEstimates of the parame-\nter remain stable'
+async function checkClipboard(chosen,raw,expected){
   assert.equal(chosen.text,raw)
   assert.equal(chosen.translation,raw)
   await checkMenu()
@@ -188,8 +207,18 @@ async function checkClipboard(){
       window.getSelection().removeAllRanges()
     }
   })
-  const expected='Right 6 text in the second column Estimates of the parameter remain stable'
   assert.deepEqual(result,{toolbar:expected,keyboard:expected,handled:true,chinese:'采样频率与信号模型。',original:raw})
+}
+async function checkMaskClipboard(){
+  await frame.evaluate(()=>window.renderPage(4))
+  await frame.waitForFunction(()=>typeof window.CiteoraMathMasks?.read==='function' &&
+    !!document.querySelector('.page-shell[data-page="4"]')?._citeoraTextModel?.mathReady)
+  await frame.evaluate(()=>document.querySelector('.page-shell[data-page="4"]')._citeoraTextModel.mathReady)
+  await checkClipboard(await select(4,'Here',0,'ter.',4),
+    'Here is a parame-\nter.','Here $X=1$ is a parameter.')
+  // A clipped start on the other side of the image must omit the equation.
+  await checkClipboard(await select(4,'is a parame-',0,'ter.',4),
+    'is a parame-\nter.','is a parameter.')
 }
 async function checkDisplayEquations(){
   await frame.evaluate(async()=>{window.setZoom(1.25);await window.renderPage(3)})
@@ -292,7 +321,9 @@ async function run(){
   await open()
   await checkGesture()
   await checkMarginDrags()
-  await checkClipboard()
+  await checkClipboard(await select(1,'Right 6',0,'ter remain stable.',17),
+    'Right 6 text in the second column\nEstimates of the parame-\nter remain stable',
+    'Right 6 text in the second column Estimates of the parameter remain stable')
   const first=await select(1,'Left 1',7,'Left 3',13)
   await checkMenu()
   assert.ok(Math.abs(first.rects[0][2] - 287.8) < 0.6,'selected line should reach the last printed glyph')
@@ -324,6 +355,7 @@ async function run(){
   assert.ok(col.rects.length===3&&col.rects.every(r=>r[0]>=304)&&!col.text.includes('Left'))
   await frame.evaluate(()=>window.createAnnotationFromSelection('#ff6600','strikeout'))
   const display=await checkDisplayEquations()
+  await checkMaskClipboard()
   await frame.evaluate(()=>window.renderPage(1))
   await p.locator('[data-command=close]').click()
   await p.locator('#library:visible').waitFor()
@@ -351,6 +383,6 @@ async function run(){
   assert.equal(cross.text,'column\nArticle')
   await checkAuto()
   assert.deepEqual(errors,[])
-  console.log('PASS two-column selection, margin drags, clipboard text, inline and display equations, drag preview, toolbar clearance, reverse drag, explicit column crossing, zoom, saved annotations, reload, manual and automatic translation')
+  console.log('PASS two-column selection, margin drags, clipboard text and mask LaTeX, inline and display equations, drag preview, toolbar clearance, reverse drag, explicit column crossing, zoom, saved annotations, reload, manual and automatic translation')
 }
 run().catch(e=>{console.error(e);process.exitCode=1}).finally(async()=>{await app?.close()})

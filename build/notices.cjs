@@ -10,6 +10,7 @@ for(const name of ['LICENSE','standard_fonts/LICENSE_FOXIT','standard_fonts/LICE
   const file='src/ui/pdfjs/'+name
   if(fs.existsSync(file)) lines.push('PDF.js · '+name,fs.readFileSync(file,'utf8'))
 }
+lines.push('KaTeX math recognition fonts',fs.readFileSync('src/ui/pdfjs/math_fonts/LICENSE','utf8'))
 for(const [dir,pkg] of Object.entries(require('../package-lock.json').packages)){
   if(!dir || pkg.dev || !fs.existsSync(dir))continue
   const name=dir.split('node_modules/').at(-1)

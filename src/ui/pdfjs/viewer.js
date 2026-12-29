@@ -74,6 +74,7 @@ var inkWidth = 5;
 var inkOpacity = 1;
 var quickActions = document.getElementById('selection-actions');
 var copyRequest = '';
+var copyRevision = 0;
 var translateRequest = '';
 var fingerPan = null;
 var activeInkPen = null;
@@ -884,6 +885,24 @@ window.setTranslationEnabled = function (enabled) {
   quickActions.querySelector('[data-action="translate"]').hidden = !translationEnabled;
   if (!quickActions.hidden) showSelectionActions(captureTextSelection());
 };
+function copyTextSelection(captured, event) {
+  var revision = ++copyRevision, epoch = renderEpoch;
+  var pending = CiteoraMathCopy.pending(captured, pagesHost);
+  function send() {
+    if (revision !== copyRevision || epoch !== renderEpoch) return;
+    copyRequest = CiteoraMathCopy.copy(captured, pagesHost);
+    if (window.CiteoraAnnotations) notifyReaderEvent('selection');
+  }
+  // The first copy on a newly visible page can precede the local font
+  // matcher. Only defer when the desktop clipboard bridge is available.
+  if (pending && annotationSession && window.CiteoraAnnotations?.readerEvent) {
+    pending.then(send);
+  } else if (event) {
+    event.clipboardData.setData('text/plain', CiteoraMathCopy.copy(captured, pagesHost));
+  } else send();
+  if (event) event.preventDefault();
+}
+
 quickActions.addEventListener('click', function (event) {
   var action = event.target.dataset.action;
   if (!action || event.target.hidden) return;
@@ -897,8 +916,7 @@ quickActions.addEventListener('click', function (event) {
   if (!captured || annotationTool !== 'select') return;
   if (action === 'copy') {
     suppressSelectionTranslation(true);
-    copyRequest = CiteoraPdfSelection.clipboardText(captured.text);
-    if (window.CiteoraAnnotations) notifyReaderEvent('selection');
+    copyTextSelection(captured);
   } else if (action === 'translate') {
     translationCopied = translationSuppressed = false;
     translateRequest = translationText(captured.text);
@@ -934,8 +952,7 @@ document.addEventListener('copy', function (event) {
   hideSelectionColorMenu();
   var captured = captureTextSelection();
   if (!captured || !captured.text || !event.clipboardData) return;
-  event.clipboardData.setData('text/plain', CiteoraPdfSelection.clipboardText(captured.text));
-  event.preventDefault();
+  copyTextSelection(captured, event);
 });
 
 function addAnnotationStyleOptions(item) {
@@ -2286,7 +2303,8 @@ async function renderPageShellCore(shell, epoch) {
     }
   }
   if (epoch !== renderEpoch) return;
-  CiteoraPdfSelection.buildPageModel(shell, pageNumber - 1, viewport, textContent, textDivs);
+  var model = CiteoraPdfSelection.buildPageModel(shell, pageNumber - 1, viewport, textContent, textDivs);
+  CiteoraMathCopy.prepare(model, page);
   renderAnnotations(shell);
   renderSearchHighlights(shell);
 }
