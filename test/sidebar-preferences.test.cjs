@@ -9,8 +9,8 @@ const {syncLibrary}=require('../src/core/cloud-sync.cjs')
 const {preferences,savePrefs,validPreference,devicePreferences,saveDevicePrefs}=require('../src/core/preferences.cjs')
 
 const groups=['library','folders','tags','feeds','sites']
-const defaults={feedRefreshMinutes:60,autoCheckUpdates:true,closeToTray:true,startInTray:true}
-const custom={sidebarOrder:'sites,feeds,folders,tags,library',sidebarHidden:['library','tags'],feedRefreshMinutes:0,autoCheckUpdates:false,closeToTray:false,startInTray:false}
+const defaults={feedRefreshMinutes:60,autoCheckUpdates:true,closeToTray:true,startInTray:true,linkTarget:'webview2'}
+const custom={sidebarOrder:'sites,feeds,folders,tags,library',sidebarHidden:['library','tags'],feedRefreshMinutes:0,autoCheckUpdates:false,closeToTray:false,startInTray:false,linkTarget:'external'}
 
 function setup(t){
   const scratch=path.resolve(__dirname,'..','.scratch')
@@ -100,6 +100,7 @@ test('Invalid patches cannot partially change preferences or overwrite other loc
   saveDevicePrefs(lib,custom)
   savePrefs(lib,{language:'zh'})
   const invalid={
+    linkTarget:[null,'',true,'browser','file:'],
     sidebarOrder:[null,groups,'','library,folders,tags,sites','library,folders,tags,feeds,feeds',
       'library,folders,tags,feeds,unknown','library,folders,tags,feeds, sites',groups.join(',')+','],
     sidebarHidden:[null,'feeds',['unknown'],['feeds','feeds'],[''],[2],new Array(1),[...groups,'tags']],

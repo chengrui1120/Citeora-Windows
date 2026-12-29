@@ -1,8 +1,9 @@
-param([string]$Unpacked='release/win-unpacked')
+param([string]$Unpacked='release/win-unpacked',[string]$SetupPath='')
 $ErrorActionPreference='Stop'
 Set-Location -LiteralPath (Split-Path -Parent $PSScriptRoot)
 $version=(Get-Content package.json -Raw | ConvertFrom-Json).version
-$setup=Get-Item -LiteralPath "release/Citeora-Setup-$version-x64.exe"
+if(!$SetupPath){$SetupPath="release/Citeora-Setup-$version-x64.exe"}
+$setup=Get-Item -LiteralPath $SetupPath
 $zip=Get-ChildItem "$env:LOCALAPPDATA\electron-builder\Cache\7zip@1.0.0" -Recurse -Filter 7za.exe | Select-Object -First 1 -ExpandProperty FullName
 if(!$zip){throw 'Build the installer first so electron-builder can cache its 7-Zip tool.'}
 $null=New-Item -ItemType Directory -Path '.scratch' -Force
@@ -44,6 +45,10 @@ node test/smoke.cjs $program
 if($LASTEXITCODE){throw 'Library smoke test failed'}
 node test/feed-alerts-smoke.cjs $program
 if($LASTEXITCODE){throw 'Feed notification smoke test failed'}
+node test/web-links-smoke.cjs $program
+if($LASTEXITCODE){throw 'Web links smoke test failed'}
+node test/webview2-smoke.cjs $program
+if($LASTEXITCODE){throw 'WebView2 smoke test failed'}
 node test/layout-smoke.cjs $program
 if($LASTEXITCODE){throw 'Sidebar and feed controls failed'}
 node test/tray-smoke.cjs $program

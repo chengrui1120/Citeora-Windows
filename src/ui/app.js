@@ -431,6 +431,9 @@ function itemMenu(anchor){
   }
   menu(anchor,commands)
 }
+function openLibraryLink(address){
+  return prefs.linkTarget==='external'?call('external',address):openWeb(address)
+}
 async function action(name,arg,anchor){
   const it=item(),f=feed()
   switch(name){
@@ -469,7 +472,14 @@ async function action(name,arg,anchor){
     case 'web-menu':return menu(anchor,[['编辑网站','pen-line',()=>siteEditor(+arg)],['移除网站','trash-2',()=>confirmAction('移除网站','将从常用网站中移除此条目。','移除',()=>savePrefs({websites:prefs.websites.filter((_,i)=>i!==+arg)})),'danger']])
     case 'licenses':case 'about':case 'storage':return call(name)
     case 'close-tab':return closeTab(arg)
-    case 'open':return openWeb(arg)
+    case 'open':return openLibraryLink(arg)
+    case 'web-original':return call('browser','original')
+    case 'web-switch':return openWeb(pageUrl(),$('web').dataset.engine==='webview2'?'internal':'webview2')
+    case 'link-settings':
+      await activate('library')
+      await settings({save:savePrefs,action,doImport},1)
+      $('modal').querySelector('[name=linkTarget]')?.focus()
+      break
     case 'web-import':{
       const url=pageUrl()
       await activate('library')
@@ -590,7 +600,7 @@ document.addEventListener('click',async e=>{
     }
     if(button)return await action(button.dataset.do,button.dataset.arg,button)
     if(tab)return await activate(tab.dataset.tab)
-    if(navEl?.dataset.nav.startsWith('w:'))return await openWeb(prefs.websites[Number(navEl.dataset.nav.slice(2))].url)
+    if(navEl?.dataset.nav.startsWith('w:'))return await openLibraryLink(prefs.websites[Number(navEl.dataset.nav.slice(2))].url)
     if(navEl?.dataset.nav.startsWith('f:'))return await openFeed({id:Number(navEl.dataset.nav.slice(2))})
     if(navEl)return navigate(navEl.dataset.nav)
     if(el.id==='all'){

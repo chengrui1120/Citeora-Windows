@@ -13,6 +13,11 @@ for(const file of fs.readdirSync(path.join(katex,'fonts'))){
   if(file.endsWith('.woff2'))files.push(path.join(katex,'fonts',file))
 }
 assert(fs.readFileSync('build/icon.ico').equals(fs.readFileSync(path.join(path.dirname(archive),'tray.ico'))),'Tray icon mismatch')
+for(const name of ['Citeora.WebView.exe','Microsoft.Web.WebView2.Core.dll','WebView2Loader.dll','LICENSE.txt','NOTICE.txt']){
+  const source=path.join('.scratch','webview-bin',name)
+  const bundled=path.join(path.dirname(archive),'webview',name)
+  assert(fs.readFileSync(source).equals(fs.readFileSync(bundled)),'Unexpected WebView2 file: '+name)
+}
 for(const [source,target] of [['LICENSE','LICENSE-Citeora.txt'],['THIRD-PARTY-NOTICES.txt','THIRD-PARTY-NOTICES.txt']]){
   const bundled=path.join(path.dirname(archive),target)
   assert(fs.readFileSync(source).equals(fs.readFileSync(bundled)),'Unexpected bundled document: '+target)

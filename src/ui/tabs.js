@@ -70,7 +70,7 @@ function paintTabs(){
   localStorage.setItem('openTabs',JSON.stringify([...readers.keys()]))
   icons()
 }
-export async function activate(id){
+export async function activate(id,address,engine){
   if(!['library','web'].includes(id)){
     id=Number(id)
     if(!readers.has(id))return
@@ -88,7 +88,8 @@ export async function activate(id){
   paintTabs()
   if(typeof id!=='number'){
     if(resident)idleTimer=setTimeout(()=>releaseReaders().catch(report),idleDelay)
-    return id==='library'?onReturn?.():call('browser','show')
+    if(id==='library')return onReturn?.()
+    return address?call('browser','open',address,engine):call('browser','show')
   }
   if(resident?.id===id){
     resident.host.querySelector('iframe')?.contentWindow?.dispatchEvent(new Event('resize'))
@@ -141,30 +142,52 @@ export async function closeTab(id) {
   if(active===id)await activate('library')
   else paintTabs()
 }
-export async function openWeb(address){
+export async function openWeb(address,engine){
   const target=new URL(address)
   if(!['http:','https:'].includes(target.protocol)||target.username||target.password) throw Error('此链接无法打开')
   url=target.href
   pageTitle=target.hostname
   $('address').value=url
-  await activate('web')
-  await call('browser','open',url)
+  showBlocked()
+  $('webLoading').hidden=false
+  await activate('web',target.href,engine)
 }
 export const pageUrl=()=>url
+function showBlocked({blocked=false,failed=false,network=false}={}){
+  blocked=blocked||failed||network
+  $('webBlocked').hidden=!blocked
+  $('webProblem').hidden=failed||network
+  $('webUnavailable').hidden=!failed
+  $('webNetwork').hidden=!network
+  $('webRetry').hidden=!(failed||network)
+  $('webOriginal').hidden=failed||network
+  $('webUseEdge').hidden=$('web').dataset.engine==='webview2'
+  $('webUseDefault').hidden=!$('webUseEdge').hidden
+  $('webHost').textContent=blocked?new URL(url).host:''
+  for(const action of ['web-translate','web-import']){
+    document.querySelector('[data-do="'+action+'"]').disabled=blocked
+  }
+}
 window.citeora.onPage(state=>{
   if(!url)return
   if(state.url && /^https?:/i.test(state.url))url=state.url
-  pageTitle=state.title||new URL(url).hostname
+  const host=new URL(url).hostname
+  pageTitle=state.blocked||state.failed?host:state.title||host
+  $('web').dataset.engine=state.engine||'internal'
+  $('webEngine').hidden=state.engine!=='webview2'
+  $('webEngine').title=state.version?'WebView2 '+state.version:'WebView2'
+  $('webLoading').hidden=!state.loading||state.blocked
+  showBlocked(state)
   if(document.activeElement!==$('address'))$('address').value=url
   document.querySelector('[data-do="web-back"]').disabled=!state.back
   document.querySelector('[data-do="web-forward"]').disabled=!state.forward
-  if(state.message)$('address').title=state.message
+  $('address').title=state.message||''
   paintTabs()
 })
 $('address').onkeydown=e=>{
   if(e.key==='Enter'){
     const input=e.target.value.trim()
     e.target.blur()
-    openWeb(/^https?:\/\//i.test(input)?input:'https://'+input).catch(report)
+    openWeb(/^https?:\/\//i.test(input)?input:'https://'+input,$('web').dataset.engine).catch(report)
   }
 }

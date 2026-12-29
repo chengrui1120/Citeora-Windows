@@ -1,6 +1,6 @@
 {
   "name": "citeora-windows",
-  "version": "2.5.5",
+  "version": "2.5.6",
   "productName": "Citeora",
   "description": "Citeora Windows 学术文献管理器",
   "author": "周成瑞",
@@ -12,8 +12,9 @@
     "test": "node --test test/*.test.cjs",
     "dist": "electron-builder --win nsis --x64",
     "pack": "electron-builder --win dir --x64",
-    "prepack": "node node_modules/electron/install.js && node build/notices.cjs",
-    "predist": "node node_modules/electron/install.js && node build/notices.cjs",
+    "build:webview": "node build/webview.cjs",
+    "prepack": "node node_modules/electron/install.js && node build/notices.cjs && npm run build:webview",
+    "predist": "node node_modules/electron/install.js && node build/notices.cjs && npm run build:webview",
     "smoke": "node test/smoke.cjs",
     "test:reader-sync": "node test/reader-smoke.cjs",
     "test:selection": "node test/selection-smoke.cjs",
@@ -22,6 +23,8 @@
     "test:services": "node test/services-smoke.cjs",
     "test:copy": "node test/copy-smoke.cjs",
     "test:alerts": "node test/feed-alerts-smoke.cjs",
+    "test:web": "node test/web-links-smoke.cjs",
+    "test:webview2": "node test/webview2-smoke.cjs",
     "test:layout": "node test/layout-smoke.cjs",
     "test:tray": "node test/tray-smoke.cjs",
     "test:updates": "node test/updates-smoke.cjs",
@@ -77,6 +80,11 @@
       "packElevateHelper": false
     },
     "extraResources": [
+      {
+        "from": ".scratch/webview-bin",
+        "to": "webview",
+        "filter": ["Citeora.WebView.exe", "Microsoft.Web.WebView2.Core.dll", "WebView2Loader.dll", "LICENSE.txt", "NOTICE.txt"]
+      },
       {
         "from": "build/icon.ico",
         "to": "tray.ico"

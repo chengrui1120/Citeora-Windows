@@ -54,10 +54,38 @@
   <button class="icon" title="前进" data-do="web-forward"><i data-lucide="arrow-right"></i></button>
   <button class="icon" title="刷新" data-do="web-reload"><i data-lucide="rotate-cw"></i></button>
   <input id="address" type="url" aria-label="网页地址" placeholder="输入网址，按 Enter 访问">
+  <span id="webLoading" role="status" hidden>正在加载网页…</span>
+  <span id="webEngine" class="badge" hidden>WebView2</span>
   <button class="outline" title="在系统浏览器中打开" data-do="outside"><i data-lucide="external-link"></i></button>
   <button class="icon" data-do="web-save" title="收藏网站"><i data-lucide="bookmark-plus"></i></button>
   <button class="outline" data-do="web-translate"><i data-lucide="languages"></i>翻译</button>
   <button class="primary" data-do="web-import"><i data-lucide="import"></i>导入当前页面</button>
+  <section id="webBlocked" hidden>
+    <div class="webNotice">
+      <div class="webStatus"><i data-lucide="globe-lock"></i><span id="webHost" translate="no"></span></div>
+      <div id="webProblem" role="status">
+        <h1>网站暂时限制了访问（418）</h1>
+        <p>可以切换内置浏览器，或查看网站提示。如果仍然受限，请稍后再试。</p>
+      </div>
+      <div id="webUnavailable" role="status" hidden>
+        <h1>无法启动 WebView2</h1>
+        <p>请检查 Windows 的 WebView2 运行时是否可用，或使用 Citeora 自带的浏览器。</p>
+      </div>
+      <div id="webNetwork" role="status" hidden>
+        <h1>网页未能打开</h1>
+        <p>请检查网址和网络连接。如果链接指向下载文件，可以用系统浏览器打开。</p>
+      </div>
+      <div class="actions">
+        <button id="webRetry" class="outline" data-do="web-reload" hidden><i data-lucide="rotate-cw"></i>重试</button>
+        <button class="primary" data-do="web-switch"><i data-lucide="panels-top-left"></i><span id="webUseEdge">在应用内用 WebView2 打开</span><span id="webUseDefault" hidden>用 Citeora 自带的浏览器打开</span></button>
+        <button id="webOriginal" class="outline" data-do="web-original">查看网站提示</button>
+      </div>
+      <div class="actions">
+        <button class="link" data-do="link-settings">设置链接打开方式</button>
+        <button class="link" data-do="outside"><i data-lucide="external-link"></i>在系统浏览器中打开</button>
+      </div>
+    </div>
+  </section>
 </div>
 <div id="drag" hidden>松开鼠标，导入到文献库</div>
 <dialog id="modal"></dialog>

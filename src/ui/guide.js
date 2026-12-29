@@ -14,7 +14,8 @@ const topics = [
     '在“设置 → 外观与显示 → 启动与后台运行”开启开机自动启动。关闭窗口后默认继续刷新订阅。单击托盘图标恢复窗口，右键单击可退出 Citeora。',
     '在“设置 → 文献与存储”添加 RSS 或 Atom 订阅，统一设置刷新间隔和更新提醒。默认在启动时刷新，随后每小时检查一次。选择“仅手动刷新”可关闭自动刷新。',
     '在“设置 → 帮助与关于”检查软件更新。下载后，保存工作并确认退出，再跟随安装向导完成更新。',
-    '每个订阅源保留最近 500 篇文章，优先缓存新文章的摘要。过长的内容可能会截短，点击“阅读原文”可访问原网站。'
+    '每个订阅源保留最近 500 篇文章，优先缓存新文章的摘要。过长的内容可能会截短，点击“阅读原文”可访问原网站。',
+    '网页默认用 WebView2 在应用内打开。如果网站限制访问（418），可查看网站提示或切换内置浏览器。要记住选择，请在“设置 → 文献与存储 → 链接打开方式”中设置。两种内置浏览器的登录状态相互独立。'
   ], [
     'Add and organize papers',
     'Drop a PDF into your library or press Ctrl+O to choose files. To look up a DOI, title or URL, click Add item and review the results.',
@@ -24,7 +25,8 @@ const topics = [
     'Under Settings → Appearance → Startup & background, choose whether to start at sign-in. By default, feeds keep refreshing after you close the window. Click the tray icon to reopen Citeora or right-click it to quit.',
     'Under Settings → Library & storage, add RSS or Atom feeds and set a refresh interval and alerts for all feeds. By default, feeds refresh at startup and every hour. Choose Manual only to turn off automatic refresh.',
     'Check for software updates under Settings → Help & about. After downloading an update, save your work and confirm that you want to exit, then follow the installer.',
-    'Each feed keeps the latest 500 articles, giving newer summaries priority. Long summaries may be shortened. Open the original article to read the full text.'
+    'Each feed keeps the latest 500 articles, giving newer summaries priority. Long summaries may be shortened. Open the original article to read the full text.',
+    'Web links open in WebView2 by default. If a site restricts access (418), view its message or try the other built-in browser. Choose your preferred browser in Settings → Library & storage → Open links in. The two built-in browsers have separate sign-in sessions.'
   ]],
   ['book-open', [
     '阅读 PDF 和添加批注',

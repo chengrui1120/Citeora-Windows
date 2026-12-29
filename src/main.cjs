@@ -1,6 +1,8 @@
 'use strict'
 const { app, safeStorage, BrowserWindow, WebContentsView, session, dialog, shell, ipcMain, Menu, Tray, nativeTheme, clipboard }=require('electron')
 const {desktop,loginFlag}=require('./core/desktop.cjs')
+const {watchAccess,webUrl}=require('./core/web-access.cjs')
+const {startWebView}=require('./core/webview.cjs')
 const fs=require('node:fs')
 const path=require('node:path')
 const {pathToFileURL}=require('node:url')
@@ -22,6 +24,7 @@ function withCiteKey(item,pattern){
 const ui=path.join(__dirname,'ui','index.html')
 const origin=pathToFileURL(ui).href
 let win,lib,view,importTask,desktopApp
+let access,webActive=false,nativeBrowser
 let launchedAtLogin=process.argv.includes(loginFlag)
 function english(){
   const lang=preferences(lib).language
@@ -50,11 +53,6 @@ else {
   app.on('will-quit',()=>{lib?.close()})
 }
 
-function webUrl(input) {
-  const url=new URL(input)
-  if(!['https:','http:'].includes(url.protocol) || url.username || url.password) throw Error('请使用有效的 HTTP 或 HTTPS 网址')
-  return url.href
-}
 function canVisit(url){try{webUrl(url);return true}catch{return false}}
 function setupSession(s) {
   s.setPermissionRequestHandler((_w,_p,callback)=>callback(false))
@@ -62,21 +60,47 @@ function setupSession(s) {
   s.on('will-download',event=>event.preventDefault())
 }
 function pageUpdate(message='') {
-  if(!view || !win || win.isDestroyed()) return
+  if(!view || !win || win.isDestroyed() || view.webContents.isDestroyed()) return
   const page=view.webContents
   const nav=page.navigationHistory
-  win.webContents.send('page',{title:page.getTitle(),url:page.getURL(),loading:page.isLoading(),back:nav.canGoBack(),forward:nav.canGoForward(),message})
+  const {blocked,pending,requested}=access
+  const url=(blocked||pending)&&canVisit(requested)?requested:page.getURL()
+  // WebContentsView sits above the HTML controls, including the notice.
+  view.setVisible(webActive&&!blocked)
+  win.webContents.send('page',{title:pending?'':page.getTitle(),url,blocked,loading:page.isLoading(),back:nav.canGoBack(),forward:nav.canGoForward(),message})
 }
 function sizeBrowser(){
+  if(nativeBrowser)return nativeBrowser.command('resize')
   if(!view || !win || win.isDestroyed())return
   const [width,height]=win.getContentSize()
   view.setBounds({x:0,y:98,width,height:Math.max(height-98,0)})
 }
-function browser(action,value){
+function browser(action,value,engine){
+  if(action==='reload'&&nativeBrowser?.closed&&nativeBrowser.url){
+    return browser('open',nativeBrowser.url,'webview2')
+  }
+  if(action==='open'){
+    value=webUrl(value)
+    const useEdge=(engine||devicePreferences(lib).linkTarget)==='webview2'
+    if((nativeBrowser&&(!useEdge||nativeBrowser.closed))||(view&&useEdge))browser('close')
+    if(useEdge&&!nativeBrowser){
+      const host=startWebView({app,win,valid:canVisit,notify:state=>{
+        if(nativeBrowser===host&&!win.isDestroyed())win.webContents.send('page',{...state,engine:'webview2'})
+      }})
+      nativeBrowser=host
+    }
+  }
+  if(nativeBrowser){
+    const host=nativeBrowser
+    if(action==='close')nativeBrowser=null
+    return host.command(action,value)
+  }
   if(action==='close') {
     if(view){
       const old=view
       view=null
+      access=null
+      webActive=false
       win.contentView.removeChildView(old)
       old.webContents.close()
     }
@@ -88,21 +112,24 @@ function browser(action,value){
     win.contentView.addChildView(view)
     sizeBrowser()
     const page=view.webContents
+    const update=message=>{if(view?.webContents===page)pageUpdate(message)}
+    access=watchAccess(page,()=>update())
     page.setWindowOpenHandler(({url})=>{
-      if(canVisit(url))page.loadURL(url).catch(()=>{})
+      if(canVisit(url))page.loadURL(webUrl(url)).catch(()=>{})
       return {action:'deny'}
     })
     for(const event of ['will-navigate','will-redirect']) page.on(event,(e,url)=>{ if(!canVisit(e.url || url)) e.preventDefault() })
-    for(const event of ['did-start-loading','did-stop-loading','did-navigate','did-navigate-in-page','page-title-updated'])
-      page.on(event,()=>pageUpdate())
-    page.on('did-fail-load',(_e,code,desc,_url,main)=>{if(main&&code!==-3)pageUpdate(/CERT_/.test(desc)?'无法验证网站证书。请核对网址和系统时间。':'无法打开网页。请检查网址和网络连接后重试。')})
+    for(const event of ['did-start-loading','did-stop-loading','did-navigate-in-page'])
+      page.on(event,()=>update())
+    page.on('did-fail-load',(_e,code,desc,_url,main)=>{if(main&&code!==-3)update(/CERT_/.test(desc)?'无法验证网站证书。请核对网址和系统时间。':'无法打开网页。请检查网址和网络连接后重试。')})
   }
   if(!view)return
   const page=view.webContents
   switch(action){
-    case 'hide':view.setVisible(false);break
-    case 'show':view.setVisible(true);sizeBrowser();pageUpdate();break
-    case 'open':view.setVisible(true);page.loadURL(webUrl(value)).catch(()=>{});break
+    case 'hide':webActive=false;view.setVisible(false);break
+    case 'show':webActive=true;sizeBrowser();pageUpdate();break
+    case 'open':webActive=true;page.loadURL(value).catch(()=>{});break
+    case 'original':access.reveal();break
     case 'reload':page.reload();break
     case 'text':return page.executeJavaScript("String(window.getSelection()?.toString() || document.body?.innerText || '').slice(0,20000)")
     case 'back':page.navigationHistory.goBack();break
@@ -293,6 +320,8 @@ function start(){
     if(url!==pathToFileURL(path.join(__dirname,'ui','pdfjs','pdf_viewer.html')).href) e.preventDefault()
   })
   win.on('resize',sizeBrowser)
+  win.on('move',()=>nativeBrowser?.command('resize'))
+  win.on('closed',()=>{nativeBrowser?.command('close');nativeBrowser=null})
   desktopApp=desktop({
     app,win,Tray,Menu,english,launchedAtLogin,settings:()=>devicePreferences(lib),
     icon:app.isPackaged?path.join(process.resourcesPath,'tray.ico'):path.join(__dirname,'..','build','icon.ico'),

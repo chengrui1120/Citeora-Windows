@@ -42,6 +42,9 @@ export async function settings({save,action,doImport},index=0){
     row('storage','folder-open','打开文库文件夹','查看本机保存的文献和附件')+
     row('mirror','folders','保存文库副本',mirror.folder||'按分类保存 PDF 和文献信息，方便在文件夹中查看')+
     row('web-new','globe','添加常用网站','将学术网站加入左侧栏')+
+    choose('linkTarget','链接打开方式',{webview2:'内置浏览器（WebView2）',internal:'Citeora 内置浏览器',external:'系统默认浏览器'},'webview2')+
+    '<p class="hint">WebView2 使用 Windows 提供的内核，在 Citeora 内打开网页。两种内置浏览器的登录状态相互独立。</p>'+
+    '<p class="hint">适用于订阅原文、文献详情中的链接和常用网站。仅在这台电脑上生效。</p>'+
     row('feed-new','rss','添加 RSS 订阅','订阅 RSS 或 Atom 频道')+
     '<div class="grid">'+feedControls(p.feedRefreshMinutes)+
     select('feedAlertMode','订阅更新提醒',{system:'Windows 通知和应用内提醒',app:'仅应用内提醒',off:'关闭提醒'},feedMode)+'</div>'+
