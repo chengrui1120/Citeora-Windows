@@ -47,13 +47,15 @@ const deviceRules={
   sidebarOrder:v=>typeof v==='string'&&validSidebarGroups(v.split(',',sidebarGroups.length+1),true),
   sidebarHidden:v=>validSidebarGroups(v),
   feedRefreshMinutes:v=>Number.isInteger(v)&&v>=0&&v<=1440,
+  closeToTray:v=>typeof v==='boolean',
+  startInTray:v=>typeof v==='boolean',
   autoCheckUpdates:v=>typeof v==='boolean'
 }
 function validDevicePreference(name,value){
   return Object.hasOwn(deviceRules,name)&&deviceRules[name](value)
 }
 function devicePreferences(lib){
-  const result={feedRefreshMinutes:60,autoCheckUpdates:true}
+  const result={feedRefreshMinutes:60,autoCheckUpdates:true,closeToTray:true,startInTray:true}
   const read=lib.db.prepare('SELECT data FROM local_services WHERE name=?')
   for(const name of Object.keys(deviceRules)){
     const row=read.get(name)

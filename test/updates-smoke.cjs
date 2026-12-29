@@ -118,7 +118,18 @@ async function run(){
   assert.equal(final.downloads,2)
   assert.deepEqual(final.unexpected,[])
   assert.deepEqual(errors,[])
-  console.log('PASS current release, offline check, newer release, rejected download, retry, cancellation and launch-time verification. No installer executed.')
+  // A successful handoff must quit the process, even with close-to-tray
+  // enabled. Only accept a test file, never run it.
+  await click('#downloadUpdate')
+  await p.locator('#installUpdate').waitFor()
+  await app.evaluate(({shell},filename)=>{
+    shell.openPath=async target=>target.endsWith(filename)?'':'Unexpected installer'
+  },filename)
+  const closed=app.waitForEvent('close',{timeout:10000})
+  await click('#installUpdate')
+  await closed
+  app=null
+  console.log('PASS current release, offline check, rejected download, retry, cancellation, recheck and quit for update. No installer executed.')
 }
 run().catch(error=>{
   console.error(error)

@@ -9,8 +9,8 @@ const {syncLibrary}=require('../src/core/cloud-sync.cjs')
 const {preferences,savePrefs,validPreference,devicePreferences,saveDevicePrefs}=require('../src/core/preferences.cjs')
 
 const groups=['library','folders','tags','feeds','sites']
-const defaults={feedRefreshMinutes:60,autoCheckUpdates:true}
-const custom={sidebarOrder:'sites,feeds,folders,tags,library',sidebarHidden:['library','tags'],feedRefreshMinutes:0,autoCheckUpdates:false}
+const defaults={feedRefreshMinutes:60,autoCheckUpdates:true,closeToTray:true,startInTray:true}
+const custom={sidebarOrder:'sites,feeds,folders,tags,library',sidebarHidden:['library','tags'],feedRefreshMinutes:0,autoCheckUpdates:false,closeToTray:false,startInTray:false}
 
 function setup(t){
   const scratch=path.resolve(__dirname,'..','.scratch')
@@ -105,6 +105,7 @@ test('Invalid patches cannot partially change preferences or overwrite other loc
     sidebarHidden:[null,'feeds',['unknown'],['feeds','feeds'],[''],[2],new Array(1),[...groups,'tags']],
     feedRefreshMinutes:[null,'60',true,NaN,Infinity,1.5,-1,1441],
     autoCheckUpdates:[null,0,1,'true'],
+    startInTray:[null,0,'true'],closeToTray:[null,1,'false'],autoStart:[true,false],
     cloud:[{}],feedAlertMode:['off'],theme:['light'],constructor:['value']
   }
   for(const [key,values] of Object.entries(invalid)){

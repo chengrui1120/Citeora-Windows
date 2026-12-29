@@ -21,6 +21,7 @@
     "test:copy": "node test/copy-smoke.cjs",
     "test:alerts": "node test/feed-alerts-smoke.cjs",
     "test:layout": "node test/layout-smoke.cjs",
+    "test:tray": "node test/tray-smoke.cjs",
     "test:updates": "node test/updates-smoke.cjs",
     "test:stability": "node test/stability-smoke.cjs",
     "test:pdf-load": "node test/reader-pressure.cjs",
@@ -70,6 +71,10 @@
       "packElevateHelper": false
     },
     "extraResources": [
+      {
+        "from": "build/icon.ico",
+        "to": "tray.ico"
+      },
       {
         "from": "LICENSE",
         "to": "LICENSE-Citeora.txt"

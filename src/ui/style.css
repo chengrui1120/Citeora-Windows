@@ -179,7 +179,8 @@ dialog.preferences{width:min(790px,95vw)}
 .preferences .dialogBody{padding:0;gap:0}
 .preferences #formError:empty{display:none}
 .preferences #formError:not(:empty){padding:6px 22px}
-.settingsLayout{display:grid;grid-template-columns:190px 1fr;height:min(500px,65vh);min-height:250px}
+.settingsLayout{display:grid;grid-template-columns:190px 1fr;height:min(664px,calc(89vh - 132px));min-height:250px}
+.settingsLayout [data-config="0"]{gap:12px}
 .settingsLayout nav{padding:13px 10px;background:var(--side);border-right:1px solid var(--line);overflow:auto}
 .settingsLayout nav button{width:100%;height:40px;justify-content:flex-start;gap:10px;font-size:14px}
 .settingsLayout nav .active{color:var(--accent);background:var(--active);font-weight:600}
@@ -191,6 +192,11 @@ dialog.preferences{width:min(790px,95vw)}
 .settingsRow small{display:block;font-size:12px;color:var(--muted);margin-top:2px;overflow-wrap:anywhere}
 .settingsRow>svg:last-child{color:var(--muted)}
 .layoutRows,.updatePanel{border:1px solid var(--line);border-radius:9px;background:var(--panel)}
+.startupOptions{display:grid;gap:9px;border-block:1px solid var(--line);padding:13px 0}
+.startupChoices{display:flex;align-items:center;flex-wrap:wrap;gap:8px 24px}
+.startupOptions .check:has(:disabled){color:var(--muted);cursor:default}
+.startupOptions input:disabled{cursor:default}
+.startupOptions p.hint{font-size:12px}
 .layoutRows{margin-top:9px}
 .layoutRow{display:flex;align-items:center;gap:4px;padding:3px 8px}
 .layoutRow+.layoutRow{border-top:1px solid var(--line)}

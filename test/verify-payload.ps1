@@ -46,6 +46,8 @@ node test/feed-alerts-smoke.cjs $program
 if($LASTEXITCODE){throw 'Feed notification smoke test failed'}
 node test/layout-smoke.cjs $program
 if($LASTEXITCODE){throw 'Sidebar and feed controls failed'}
+node test/tray-smoke.cjs $program
+if($LASTEXITCODE){throw 'Tray lifecycle test failed'}
 node test/updates-smoke.cjs $program
 if($LASTEXITCODE){throw 'Software update test failed'}
 node test/services-smoke.cjs $program

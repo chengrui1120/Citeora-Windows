@@ -51,7 +51,7 @@ function updateActions({app,win,dialog,shell,automatic,enabled,english,busy}){
       if(closed||busy())return later('UPDATE_BUSY')
       const error=await shell.openPath(installer)
       if(error)return later('UPDATE_LAUNCH')
-      if(!closed)win.close()
+      if(!closed)app.quit()
       return state
     }catch(err){
       return err.code==='UPDATE_VERIFY'?publish('available',{version,error:err.code}):later('UPDATE_LAUNCH')

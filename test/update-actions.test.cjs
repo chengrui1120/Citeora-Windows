@@ -41,11 +41,10 @@ async function setup(t, automatic = true) {
     webContents: {
       isDestroyed: () => false, isCrashed: () => false,
       send: (channel, state) => events.push([channel, state.phase])
-    },
-    close() { steps.push('close'); this.emit('closed') }
+    }
   })
   const { actions, schedule } = updateActions({
-    app: { getVersion: () => '2.5.2', getPath: () => root },
+    app: { getVersion: () => '2.5.2', getPath: () => root, quit(){ steps.push('quit'); win.emit('closed') } },
     win, automatic, enabled: () => options.enabled, busy: () => options.busy, english: () => false,
     dialog: { async showMessageBox() { steps.push('confirm'); return { response: options.response } } },
     shell: { async openPath(file) { steps.push(file); return options.launchError } }
@@ -140,7 +139,7 @@ test('only confirmation launches the verified local file and only a successful l
   assert.deepEqual(steps, ['confirm', 'confirm', file])
   options.launchError = ''
   await actions.installUpdate(version)
-  assert.deepEqual(steps, ['confirm', 'confirm', file, 'confirm', file, 'close'])
+  assert.deepEqual(steps, ['confirm', 'confirm', file, 'confirm', file, 'quit'])
   await tick(interval)
   assert.deepEqual(requests, [latest, url])
 })

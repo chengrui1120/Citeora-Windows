@@ -11,6 +11,7 @@ const topics = [
     '如果只导入了 PDF，选中文献后点击右侧的“补全信息”。把文献拖到左侧分类中，按住 Ctrl 或 Shift 可多选。',
     '按 Ctrl+K 搜索文献。选中一篇或多篇文献后按 Ctrl+E，选择引用格式，再复制或保存。',
     '在“设置 → 外观与显示”中勾选要显示的侧栏分组，拖动或用箭头调整顺序。',
+    '在“设置 → 外观与显示 → 启动与后台运行”开启开机自动启动。关闭窗口后默认继续刷新订阅。单击托盘图标恢复窗口，右键单击可退出 Citeora。',
     '在“设置 → 文献与存储”添加 RSS 或 Atom 订阅，统一设置刷新间隔和更新提醒。默认在启动时刷新，随后每小时检查一次。选择“仅手动刷新”可关闭自动刷新。',
     '在“设置 → 帮助与关于”检查软件更新。下载后，保存工作并确认退出，再跟随安装向导完成更新。',
     '每个订阅源保留最近 500 篇文章，优先缓存新文章的摘要。过长的内容可能会截短，点击“阅读原文”可访问原网站。'
@@ -20,6 +21,7 @@ const topics = [
     'For a PDF without citation details, select the item and click Look up. Drag items into a collection. Hold Ctrl or Shift to select several items.',
     'Press Ctrl+K to search. To export citations, select items, press Ctrl+E, choose a style and copy or save the result.',
     'Under Settings → Appearance, choose which sidebar groups to show. Drag the handles or use the arrows to rearrange them.',
+    'Under Settings → Appearance → Startup & background, choose whether to start at sign-in. By default, feeds keep refreshing after you close the window. Click the tray icon to reopen Citeora or right-click it to quit.',
     'Under Settings → Library & storage, add RSS or Atom feeds and set a refresh interval and alerts for all feeds. By default, feeds refresh at startup and every hour. Choose Manual only to turn off automatic refresh.',
     'Check for software updates under Settings → Help & about. After downloading an update, save your work and confirm that you want to exit, then follow the installer.',
     'Each feed keeps the latest 500 articles, giving newer summaries priority. Long summaries may be shortened. Open the original article to read the full text.'

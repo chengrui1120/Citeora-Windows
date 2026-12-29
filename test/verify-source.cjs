@@ -7,6 +7,7 @@ const archive=path.resolve(process.argv[2])
 const files=fs.readdirSync('src',{recursive:true,withFileTypes:true})
   .filter(x=>x.isFile()).map(x=>path.join(x.parentPath,x.name))
 files.push('README.md')
+assert(fs.readFileSync('build/icon.ico').equals(fs.readFileSync(path.join(path.dirname(archive),'tray.ico'))),'Tray icon mismatch')
 for(const [source,target] of [['LICENSE','LICENSE-Citeora.txt'],['THIRD-PARTY-NOTICES.txt','THIRD-PARTY-NOTICES.txt']]){
   const bundled=path.join(path.dirname(archive),target)
   assert(fs.readFileSync(source).equals(fs.readFileSync(bundled)),'Unexpected bundled document: '+target)

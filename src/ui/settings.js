@@ -15,8 +15,21 @@ function feedControls(minutes){
   return select('feedRefreshMinutes','订阅自动刷新',refreshChoices,custom?'custom':minutes)+
     `<label id="customRefresh" ${custom?'':'hidden'}>刷新间隔（1–1440 分钟）<input type="number" name="customRefreshMinutes" min="1" max="1440" step="1" required value="${minutes||''}"></label>`
 }
+function startupControls(p,status){
+  const check=(name,title,value,enabled)=>`<label class="check"><input type="checkbox" name="${name}" ${value?'checked':''} ${enabled?'':'disabled'}>${title}</label>`
+  return `<div class="startupOptions">
+    <h3>启动与后台运行</h3>
+    <div class="startupChoices">
+      ${check('autoStart','开机自动启动',status.autoStart,status.canAutoStart)}
+      ${check('startInTray','开机启动时仅显示托盘图标',p.startInTray,status.trayAvailable&&status.autoStart)}
+    </div>
+    ${status.canAutoStart?'':'<p class="hint">请在安装后的 Citeora 中设置开机自动启动。</p>'}
+    ${check('closeToTray','关闭窗口后继续在后台运行',status.trayAvailable&&p.closeToTray,status.trayAvailable)}
+    <p class="hint">${status.trayAvailable?'单击系统托盘图标可打开窗口。要完全退出，请右键单击图标并选择“退出 Citeora”。':'系统托盘不可用。关闭窗口时会退出 Citeora。'}</p>
+  </div>`
+}
 export async function settings({save,action,doImport},index=0){
-  const [info,p,cloud,tr,ai,mirror,feedMode]=await Promise.all(['info','preferences','cloudStatus','translationStatus','aiStatus','mirrorStatus','feedAlertMode'].map(k=>call(k)))
+  const [info,p,cloud,tr,ai,mirror,feedMode,desktop]=await Promise.all(['info','preferences','cloudStatus','translationStatus','aiStatus','mirrorStatus','feedAlertMode','desktopStatus'].map(k=>call(k)))
   const choose=(key,label,items,def)=>select(key,label,items,p[key]||def)
   const row=(name,ico,label,desc)=>`<button type="button" class="settingsRow" data-settings-action="${name}">${icon(ico)}<span class="grow"><b>${label}</b><small>${esc(desc)}</small></span>${icon('chevron-right')}</button>`
   const pages=[
@@ -24,7 +37,7 @@ export async function settings({save,action,doImport},index=0){
     choose('accent','主题色',{blue:'蓝色',teal:'青绿',purple:'紫色',orange:'橙色',rose:'玫红',slate:'石板灰'},'blue')+
     choose('language','界面语言',{zh:'简体中文',en:'English',system:'跟随系统'},'zh')+
     choose('density','列表间距',{comfortable:'舒适',compact:'紧凑'},'comfortable')+'</div>'+
-    sidebarControls(p),
+    startupControls(p,desktop)+sidebarControls(p),
     `<div class="information"><h3>本地文献库</h3><p class="selectable" translate="no">${esc(info.root)}</p><p>导入的 PDF 在此保留独立副本。卸载后文库仍保存在本机。</p></div>`+
     row('storage','folder-open','打开文库文件夹','查看本机保存的文献和附件')+
     row('mirror','folders','保存文库副本',mirror.folder||'按分类保存 PDF 和文献信息，方便在文件夹中查看')+
@@ -82,7 +95,24 @@ export async function settings({save,action,doImport},index=0){
   form.onchange=async e=>{
     const el=e.target
     try{
-      if(el.name==='feedRefreshMinutes'||el.name==='customRefreshMinutes'){
+      if(el.name==='autoStart'){
+        el.disabled=true
+        try{
+          const current=await call('setAutoStart',el.checked)
+          Object.assign(desktop,current)
+        }catch(error){
+          Object.assign(desktop,await call('desktopStatus'))
+          throw error
+        }finally{
+          el.checked=desktop.autoStart
+          el.disabled=!desktop.canAutoStart
+          form.elements.startInTray.disabled=!desktop.trayAvailable||!desktop.autoStart
+        }
+      }else if(el.name==='startInTray'||el.name==='closeToTray'){
+        const checked=el.checked
+        try{await save({[el.name]:checked});p[el.name]=checked}
+        catch(error){el.checked=p[el.name];throw error}
+      }else if(el.name==='feedRefreshMinutes'||el.name==='customRefreshMinutes'){
         const custom=form.elements.feedRefreshMinutes.value==='custom'
         $('customRefresh').hidden=!custom
         const input=form.elements.customRefreshMinutes

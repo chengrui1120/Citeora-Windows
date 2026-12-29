@@ -83,6 +83,7 @@ async function run(){
   await checkGroups(groups)
   await checkTimer(60)
   await openSettings()
+  await p.locator('.layoutRows').scrollIntoViewIfNeeded()
   await p.locator(row('library')+' .layoutGrip').dragTo(p.locator(row('sites')),{targetPosition:{x:60,y:31}})
   await checkGroups(['folders','tags','feeds','sites','library'])
   await click('#modal [data-reset-sidebar]')

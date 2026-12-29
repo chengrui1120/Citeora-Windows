@@ -1,5 +1,6 @@
 'use strict'
-const { app, safeStorage, BrowserWindow, WebContentsView, session, dialog, shell, ipcMain, Menu, nativeTheme, clipboard }=require('electron')
+const { app, safeStorage, BrowserWindow, WebContentsView, session, dialog, shell, ipcMain, Menu, Tray, nativeTheme, clipboard }=require('electron')
+const {desktop,loginFlag}=require('./core/desktop.cjs')
 const fs=require('node:fs')
 const path=require('node:path')
 const {pathToFileURL}=require('node:url')
@@ -20,14 +21,23 @@ function withCiteKey(item,pattern){
 
 const ui=path.join(__dirname,'ui','index.html')
 const origin=pathToFileURL(ui).href
-let win,lib,view,importTask
+let win,lib,view,importTask,desktopApp
+let launchedAtLogin=process.argv.includes(loginFlag)
+function english(){
+  const lang=preferences(lib).language
+  return lang==='en'||(lang==='system'&&/^en(?:-|$)/i.test(app.getLocale()))
+}
 const customProfile=app.commandLine.getSwitchValue('user-data-dir')
 if(customProfile) app.setPath('userData',path.resolve(customProfile))
 else app.setPath('userData',path.join(app.getPath('appData'),'Citeora'))
 app.setAppUserModelId('com.citeora.windows')
 if(!app.requestSingleInstanceLock()) app.quit()
 else {
-  app.on('second-instance',()=>{if(win){ if(win.isMinimized())win.restore(); win.focus() }})
+  app.on('second-instance',(_event,args)=>{
+    if(args.includes(loginFlag))return
+    launchedAtLogin=false
+    desktopApp?.show()
+  })
   app.whenReady().then(start).catch(err=>{
     const reason=err.code==='ENOSPC'?'磁盘空间不足。请腾出空间后重试。'
       : /^(EACCES|EPERM)$/.test(err.code)?'无法访问文库文件夹。请检查读写权限后重试。'
@@ -162,6 +172,7 @@ function register(){
     } finally {importTask=null;context.importing=false;progress(null)}
   }
   const actions={
+    ...desktopApp.actions,
     ...serviceActions(lib,safeStorage,async (title,readOnly=false)=>{
       const result=await dialog.showOpenDialog(win,{title,properties:readOnly?['openDirectory']:['openDirectory','createDirectory']})
       return result.canceled?'':result.filePaths[0]
@@ -233,10 +244,7 @@ function register(){
   const updates=require('./core/update-actions.cjs').updateActions({
     app,win,dialog,shell,automatic:app.isPackaged&&!customProfile,
     enabled:()=>devicePreferences(lib).autoCheckUpdates,
-    english:()=>{
-      const lang=preferences(lib).language
-      return lang==='en'||(lang==='system'&&/^en(?:-|$)/i.test(app.getLocale()))
-    },
+    english,
     busy:()=>!!importTask||actions.cloudStatus().busy||actions.mirrorStatus().busy
   })
   Object.assign(actions,updates.actions)
@@ -259,6 +267,7 @@ function register(){
       if(importTask)await importTask.catch(()=>{})
       const result=await fn(...args)
       if(name==='updatePrefs'&&Object.hasOwn(args[0],'autoCheckUpdates'))updates.schedule(0)
+      if(name==='updatePrefs'||name==='cloudRun')desktopApp.refreshMenu()
       if(name==='cloudSave'||name==='cloudForget')timer.reset()
       else if(changes.has(name)||name==='editing'&&!context.editing||name==='pdfChunk'&&!args[1]&&args[3])timer.modified()
       return result
@@ -284,9 +293,15 @@ function start(){
     if(url!==pathToFileURL(path.join(__dirname,'ui','pdfjs','pdf_viewer.html')).href) e.preventDefault()
   })
   win.on('resize',sizeBrowser)
+  desktopApp=desktop({
+    app,win,Tray,Menu,english,launchedAtLogin,settings:()=>devicePreferences(lib),
+    icon:app.isPackaged?path.join(process.resourcesPath,'tray.ico'):path.join(__dirname,'..','build','icon.ico'),
+    allowLogin:process.platform==='win32'&&app.isPackaged&&!customProfile
+  })
   // Flush pending reader edits before Chromium tears down the renderer.
   let closing=false,readyToClose=false
   win.on('close',event=>{
+    if(!closing&&!readyToClose&&desktopApp.hideOnClose(event))return
     if(importTask){
       event.preventDefault()
       if(!closing){
@@ -326,7 +341,7 @@ function start(){
         const {response}=await dialog.showMessageBox(win,{type:'warning',
           message:'文库窗口多次意外停止。请关闭其他应用，释放内存后再试。',
           buttons:['重新打开文库','退出'],defaultId:1,cancelId:1})
-        if(response!==0){win.close();return}
+        if(response!==0){app.quit();return}
       }
       recovered=Date.now()
       await win.loadFile(ui)
@@ -335,7 +350,6 @@ function start(){
         detail:'请检查最近的编辑。未保存的内容可能需要重新输入。',buttons:['知道了']})
     }catch{if(!win.isDestroyed())dialog.showErrorBox('Citeora','文库窗口恢复失败，请重新启动 Citeora。')}
   })
-  win.once('ready-to-show',()=>win.show())
   register()
   return win.loadFile(ui)
 }

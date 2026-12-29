@@ -90,11 +90,18 @@ async function run(){
   await p.evaluate(()=>window.__refreshAll())
   assert.equal((await alerts()).length,1)
   await click('[data-nav=all]')
+  // Close to the real tray. The existing timer must still fetch new articles
+  // and a click on a simulated Windows alert must restore that same window.
+  const main=await app.browserWindow(p)
+  await main.evaluate(w=>w.close())
+  assert.equal(await main.evaluate(w=>w.isVisible()),false)
   counts.a++; counts.b++
   await p.evaluate(()=>window.__refreshAll())
-  await p.locator('#feedNoticeOpen',{hasText:'新增 2 篇文章'}).waitFor()
+  await p.locator('#feedNoticeOpen',{hasText:'新增 2 篇文章'}).waitFor({state:'attached'})
   assert.equal((await alerts()).length,2)
+  assert.equal(await main.evaluate(w=>w.isVisible()),false)
   await app.evaluate(()=>{globalThis.__testAlerts[1].emit('click')})
+  assert.equal(await main.evaluate(w=>w.isVisible()),true)
   await click('[data-feed-choice="2"]')
   await p.locator('#details h2',{hasText:'Paper b2'}).waitFor()
   assert.equal((await call('feedDetail',2)).articles[0].read,true)
