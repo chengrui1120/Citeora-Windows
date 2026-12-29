@@ -216,6 +216,26 @@ async function checkMaskClipboard(){
   await frame.evaluate(()=>document.querySelector('.page-shell[data-page="4"]')._citeoraTextModel.mathReady)
   await checkClipboard(await select(4,'Here',0,'ter.',4),
     'Here is a parame-\nter.','Here $X=1$ is a parameter.')
+  // Check the full path from a focused iframe through the reader adapter
+  // and IPC. Stub only the final write in this isolated app process.
+  await app.evaluate(({clipboard})=>{
+    globalThis.testCopies=[]
+    globalThis.originalCopy=clipboard.writeText
+    clipboard.writeText=text=>{globalThis.testCopies.push(text)}
+  })
+  try{
+    await select(4,'Here',0,'ter.',4)
+    await frame.locator('#selection-actions [data-action="copy"]').click()
+    for(let i=0;i<40&&!await app.evaluate(()=>globalThis.testCopies.length);i++)await p.waitForTimeout(50)
+    assert.deepEqual(await app.evaluate(()=>globalThis.testCopies),['Here $X=1$ is a parameter.'])
+  }finally{
+    await app.evaluate(({clipboard})=>{
+      clipboard.writeText=globalThis.originalCopy
+      delete globalThis.originalCopy
+      delete globalThis.testCopies
+    })
+    await frame.evaluate(()=>getSelection().removeAllRanges())
+  }
   // A clipped start on the other side of the image must omit the equation.
   await checkClipboard(await select(4,'is a parame-',0,'ter.',4),
     'is a parame-\nter.','is a parameter.')

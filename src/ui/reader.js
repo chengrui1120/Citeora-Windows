@@ -383,7 +383,9 @@ export function mountReader(host, item, {load, save, notify, close, openUrl, una
       else if (selection.copy) dismissTranslation();
       else scheduleTranslation(selection).catch(e => notify(errorText(e)));
       const text = selection.copy;
-      if (text) navigator.clipboard.writeText(text).catch(() => notify('无法复制，请使用 Ctrl+C'));
+      // PDF focus remains in the iframe. Use the same desktop clipboard
+      // operation as translation results, including after deferred recognition.
+      if (text) call('copy', text).catch(() => notify('无法复制，请使用 Ctrl+C'));
     } else {
       const link = JSON.parse(viewer.getClickedPdfLink());
       if (link?.type === 'external' && /^https?:\/\//i.test(link.url)) {
