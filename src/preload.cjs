@@ -11,6 +11,8 @@ contextBridge.exposeInMainWorld('citeora',{
   }),
   onImportProgress: callback=>{ipcRenderer.on('import-progress',(_,value)=>callback(value))},
   onFeedNews: callback=>{ipcRenderer.on('feed-news',(_,value)=>callback(value))},
+  onFeedProgress: callback=>{ipcRenderer.on('feed-progress',(_,value)=>callback(value))},
+  onUpdate: callback=>{ipcRenderer.on('app-update',(_,value)=>callback(value))},
   onCloudSync: callback=>{
     const handler=(_,value)=>callback(value)
     ipcRenderer.on('cloud-sync',handler)

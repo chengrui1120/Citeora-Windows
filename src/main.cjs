@@ -7,7 +7,7 @@ const {serviceActions}=require('./core/services.cjs')
 const {Library,readPdf}=require('./core/library.cjs')
 const {importFiles,importWeb,types}=require('./core/files.cjs')
 const bib=require('./core/bibliography.cjs')
-const {preferences}=require('./core/preferences.cjs')
+const {preferences,devicePreferences}=require('./core/preferences.cjs')
 const AuthorName=require('./core/citations/AuthorName.cjs')
 function withCiteKey(item,pattern){
   if(!pattern||pattern==='auto'||item.bibKey)return item
@@ -117,6 +117,9 @@ function ipcBytes(bytes){
 }
 function register(){
   const context={BrowserWindow,session,shell,parent:win,openReaders:new Set(),editing:false}
+  context.feedProgress=update=>{
+    if(!win.webContents.isCrashed())win.webContents.send('feed-progress',update)
+  }
   async function selectedFiles(files,category) {
     if(!files.length)return null
     if(!files.some(f=>/\.(citeora|zip)$/i.test(f)))return importFiles(lib,files,category)
@@ -227,6 +230,16 @@ function register(){
     licenses:()=>shell.openPath(app.isPackaged?path.join(process.resourcesPath,'THIRD-PARTY-NOTICES.txt'):path.join(app.getAppPath(),'THIRD-PARTY-NOTICES.txt')),
     about:()=>shell.openPath(app.isPackaged?path.join(process.resourcesPath,'LICENSE-Citeora.txt'):path.join(app.getAppPath(),'LICENSE'))
   }
+  const updates=require('./core/update-actions.cjs').updateActions({
+    app,win,dialog,shell,automatic:app.isPackaged&&!customProfile,
+    enabled:()=>devicePreferences(lib).autoCheckUpdates,
+    english:()=>{
+      const lang=preferences(lib).language
+      return lang==='en'||(lang==='system'&&/^en(?:-|$)/i.test(app.getLocale()))
+    },
+    busy:()=>!!importTask||actions.cloudStatus().busy||actions.mirrorStatus().busy
+  })
+  Object.assign(actions,updates.actions)
   const timer=require('./core/dav-scheduler.cjs').davScheduler(actions,context,result=>{
     if(!win.isDestroyed()&&!win.webContents.isCrashed())win.webContents.send('cloud-sync',result)
   })
@@ -245,6 +258,7 @@ function register(){
       // while the archive worker owns the SQLite transaction.
       if(importTask)await importTask.catch(()=>{})
       const result=await fn(...args)
+      if(name==='updatePrefs'&&Object.hasOwn(args[0],'autoCheckUpdates'))updates.schedule(0)
       if(name==='cloudSave'||name==='cloudForget')timer.reset()
       else if(changes.has(name)||name==='editing'&&!context.editing||name==='pdfChunk'&&!args[1]&&args[3])timer.modified()
       return result

@@ -12,7 +12,7 @@ const click=selector=>p.locator(selector).first().click()
 const close=async()=>{await p.keyboard.press('Escape');await p.locator('#modal').waitFor({state:'hidden'})}
 const shot=name=>p.locator('#modal').screenshot({path:path.join(root,name+'.png'),scale:'css'})
 const call=name=>p.evaluate(name=>window.citeora.call(name),name)
-const repositoryURL='https://github.com/chengrui1120/Citeora'
+const repositoryURL='https://github.com/chengrui1120/Citeora-Windows'
 async function checkRepository(cn,keyboard){
   const link=p.getByRole('link',{name:cn?'GitHub 仓库':'GitHub repository',exact:true})
   assert.equal(await link.getAttribute('href'),repositoryURL)
@@ -77,6 +77,8 @@ async function run(){
     for(let i=0;i<8;i++){
       await click('[data-section="'+i+'"]')
       const copy=await review('section-'+i,lang)
+      if(i===0)await shot('layout-'+lang)
+      if(i===1)await shot('subscriptions-'+lang)
       if(i===3)assert.doesNotMatch(copy,/\bauto\b|zh-CN/i)
       if(i===5){
         assert.match(copy,cn?/从鸿蒙文库文件夹导入/:/Import a HarmonyOS library folder/)

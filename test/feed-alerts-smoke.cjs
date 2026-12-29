@@ -10,9 +10,12 @@ const root=path.resolve('.scratch','feed-alerts-'+Date.now())
 const profile=path.join(root,'profile')
 fs.mkdirSync(root,{recursive:true})
 const counts={a:1,b:1},errors=[]
-const server=http.createServer((req,res)=>{
+let startupGate,slowGate
+const server=http.createServer(async(req,res)=>{
   const name=req.url.slice(1)
   if(!Object.hasOwn(counts,name)){res.writeHead(404);return res.end()}
+  if(startupGate)await startupGate
+  if(name==='a'&&slowGate)await slowGate
   const articles=Array.from({length:counts[name]},(_,i)=>{
     const number=counts[name]-i
     return '<item><title>Paper '+name+number+'</title><guid>'+name+number+'</guid><description>Details</description></item>'
@@ -24,9 +27,7 @@ let app,p
 const click=selector=>p.locator(selector).first().click()
 const call=(name,...args)=>p.evaluate(({name,args})=>window.citeora.call(name,...args),{name,args})
 const alerts=()=>app.evaluate(()=>globalThis.__testAlerts.map(n=>({title:n.title,body:n.body})))
-async function run(){
-  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve))
-  const url='http://127.0.0.1:'+server.address().port+'/'
+async function launch(){
   const exe=process.argv[2]
   app=await _electron.launch({executablePath:exe?path.resolve(exe):require('electron'),
     args:[...(exe?[]:['.']),'--disable-gpu','--user-data-dir='+profile],timeout:18000})
@@ -52,6 +53,11 @@ async function run(){
     return desktopNotifications.Notification===TestNotification
   })
   assert.ok(mocked)
+}
+async function run(){
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve))
+  const url='http://127.0.0.1:'+server.address().port+'/'
+  await launch()
   await p.addInitScript(()=>{
     const original=window.setInterval
     window.setInterval=(fn,delay,...args)=>{
@@ -96,6 +102,22 @@ async function run(){
   await app.evaluate(()=>{globalThis.__testAlerts[0].emit('click')})
   await p.locator('#details h2',{hasText:'Paper a2'}).waitFor()
   assert.equal((await call('feedDetail',1)).articles[0].read,false)
+  // Boot the renderer with an existing feed and the hourly timer intercepted.
+  counts.a++
+  await p.reload()
+  await p.locator('#feedNoticeOpen',{hasText:'新增 1 篇文章'}).waitFor()
+  assert.equal((await alerts()).length,3)
+  await app.evaluate(()=>{globalThis.__testAlerts[2].emit('click')})
+  await p.locator('#details h2',{hasText:'Paper a4'}).waitFor()
+  assert.equal((await call('feedDetail',1)).articles[0].read,true)
+  const previous=(await call('state',0)).feeds.map(f=>f.updatedAt)
+  await p.reload()
+  await p.waitForFunction(async previous=>{
+    const {feeds}=await window.citeora.call('state',0)
+    return feeds.length===2&&feeds.every((f,i)=>f.updatedAt>previous[i])
+  },previous)
+  assert.equal((await alerts()).length,3)
+  assert.equal(await p.locator('#feedNotice').isVisible(),false)
   await click('footer [data-do=settings]')
   await click('[data-section="1"]')
   const selector='[name=feedAlertMode]'
@@ -109,15 +131,51 @@ async function run(){
   counts.a++
   await p.evaluate(()=>window.__refreshAll())
   await p.locator('#feedNoticeOpen',{hasText:'1 new article'}).waitFor()
-  assert.equal((await alerts()).length,2)
+  assert.equal((await alerts()).length,3)
   await call('setFeedAlertMode','off')
   await p.locator('#feedNotice').waitFor({state:'hidden'})
   counts.b++
   await p.evaluate(()=>window.__refreshAll())
-  assert.equal((await alerts()).length,2)
+  assert.equal((await alerts()).length,3)
+  assert.equal(await p.locator('#feedNotice').isVisible(),false)
+
+  // Restart the whole process using the same isolated profile. Hold the local
+  // RSS replies until the mock is installed, even if the mute setting regresses.
+  const second='[data-nav="f:2"]'
+  await click(second)
+  await p.locator('[data-article="0"]',{hasText:'Paper b3'}).waitFor()
+  const badge=second+'.active .count'
+  assert.equal(await p.locator(badge).textContent(),'2')
+  await app.close()
+  app=null
+  counts.b++
+  let resume
+  startupGate=new Promise(resolve=>{resume=resolve})
+  let releaseSlow
+  slowGate=new Promise(resolve=>{releaseSlow=resolve})
+  await launch()
+  assert.equal(await call('feedAlertMode'),'off')
+  assert.equal(await p.locator(badge).textContent(),'2')
+  resume()
+  await p.locator('[data-article="0"]',{hasText:'Paper b4'}).waitFor()
+  assert.equal(await p.locator(badge).textContent(),'3')
+  releaseSlow()
+  const old=(await call('feedDetail',2)).updatedAt
+  await call('updatePrefs',{feedRefreshMinutes:0})
+  counts.b++
+  await p.reload()
+  await p.locator('[data-article="0"]',{hasText:'Paper b4'}).waitFor()
+  await p.evaluate(()=>window.dispatchEvent(new Event('online')))
+  await p.locator('[data-article="0"]',{hasText:'Paper b5'}).waitFor({timeout:500}).then(
+    ()=>assert.fail('Manual-only mode unexpectedly refreshed the feed'),
+    err=>assert.equal(err.name,'TimeoutError'))
+  assert.equal((await call('feedDetail',2)).updatedAt,old)
+  await click('#listbar [data-do=refresh]')
+  await p.locator('[data-article="0"]',{hasText:'Paper b5'}).waitFor()
+  assert.deepEqual(await alerts(),[])
   assert.equal(await p.locator('#feedNotice').isVisible(),false)
   assert.deepEqual(errors,[])
-  console.log('PASS manual and hourly updates, grouped alerts, click navigation, lazy article lists, read state and language settings. Windows notifications were mocked.')
+  console.log('PASS startup, manual and hourly updates, muted restart, grouped alerts, click navigation, lazy article lists, read state and language settings. Windows notifications were mocked.')
 }
 run().catch(e=>{console.error(e);process.exitCode=1}).finally(async()=>{
   if(app)await app.close()

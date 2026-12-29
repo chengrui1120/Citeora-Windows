@@ -21,10 +21,53 @@ function validPreference(k,v){
 function preferences(lib){
   return Object.fromEntries(lib.db.prepare('SELECT * FROM preferences').all().map(x=>[x.name,JSON.parse(x.data)]))
 }
-function savePrefs(lib,patch){
-  for(const [name,value] of Object.entries(patch)){
-    if(!validPreference(name,value))throw Error('此偏好设置不受支持')
-    lib.db.prepare('INSERT OR REPLACE INTO preferences(name,data) VALUES (?,?)').run(name,JSON.stringify(value))
-  }
+function encodePrefs(patch,valid){
+  if(!patch||typeof patch!=='object'||Array.isArray(patch))throw Error('此偏好设置不受支持')
+  return Object.entries(patch).map(([name,value])=>{
+    if(!valid(name,value))throw Error('此偏好设置不受支持')
+    return [name,JSON.stringify(value)]
+  })
 }
-module.exports={preferences,savePrefs,validPreference}
+function savePrefs(lib,patch){
+  const rows=encodePrefs(patch,validPreference)
+  const write=lib.db.prepare('INSERT OR REPLACE INTO preferences(name,data) VALUES (?,?)')
+  for(const [name,data] of rows)write.run(name,data)
+}
+
+// Keep custom layouts off the wire. Older Windows clients only accept the
+// five presets above and reject an entire cloud index with unknown settings.
+const sidebarGroups=['library','folders','tags','feeds','sites']
+function validSidebarGroups(groups,all=false){
+  if(!Array.isArray(groups)||groups.length>sidebarGroups.length)return false
+  const remaining=new Set(sidebarGroups)
+  for(const key of groups)if(!remaining.delete(key))return false
+  return !all||remaining.size===0
+}
+const deviceRules={
+  sidebarOrder:v=>typeof v==='string'&&validSidebarGroups(v.split(',',sidebarGroups.length+1),true),
+  sidebarHidden:v=>validSidebarGroups(v),
+  feedRefreshMinutes:v=>Number.isInteger(v)&&v>=0&&v<=1440,
+  autoCheckUpdates:v=>typeof v==='boolean'
+}
+function validDevicePreference(name,value){
+  return Object.hasOwn(deviceRules,name)&&deviceRules[name](value)
+}
+function devicePreferences(lib){
+  const result={feedRefreshMinutes:60,autoCheckUpdates:true}
+  const read=lib.db.prepare('SELECT data FROM local_services WHERE name=?')
+  for(const name of Object.keys(deviceRules)){
+    const row=read.get(name)
+    if(!row)continue
+    let value
+    try{value=JSON.parse(row.data)}catch{continue}
+    if(validDevicePreference(name,value))result[name]=value
+  }
+  return result
+}
+function saveDevicePrefs(lib,patch){
+  const rows=encodePrefs(patch,validDevicePreference)
+  const write=lib.db.prepare('INSERT OR REPLACE INTO local_services(name,data) VALUES (?,?)')
+  for(const [name,data] of rows)write.run(name,data)
+}
+const isDevicePreference=name=>Object.hasOwn(deviceRules,name)
+module.exports={preferences,savePrefs,validPreference,devicePreferences,saveDevicePrefs,isDevicePreference}

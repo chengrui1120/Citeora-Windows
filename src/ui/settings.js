@@ -2,34 +2,37 @@ import {$,esc,icon,btn,call,modal,select,detailsBox,report,icons} from './common
 import {languages} from './translate.js'
 import {styles} from './dialogs.js'
 import {repositoryLink} from './guide.js'
+import {sidebarControls,bindSidebar} from './sidebar.js'
+import {bindUpdates} from './updates.js'
 const sections=[
   ['sun','外观与显示'],['folder-open','文献与存储'],['book-open','阅读与批注'],
   ['languages','翻译服务'],['sparkles','AI 助手'],['cloud','云同步'],['arrow-left-right','导入与导出'],['circle-help','帮助与关于']
 ]
-const groups={
-  'library,folders,tags,feeds,sites':'文库、分类、标签、订阅、网站',
-  'library,tags,folders,feeds,sites':'文库、标签、分类、订阅、网站',
-  'library,feeds,sites,folders,tags':'文库、订阅、网站、分类、标签',
-  'folders,library,tags,sites,feeds':'分类、文库、标签、网站、订阅',
-  'library,sites,feeds,folders,tags':'文库、网站、订阅、分类、标签'
+const refreshChoices={0:'仅手动刷新',5:'每 5 分钟',15:'每 15 分钟',30:'每 30 分钟',60:'每小时',
+  120:'每 2 小时',360:'每 6 小时',720:'每 12 小时',1440:'每 24 小时',custom:'自定义间隔'}
+function feedControls(minutes){
+  const custom=!Object.hasOwn(refreshChoices,minutes)
+  return select('feedRefreshMinutes','订阅自动刷新',refreshChoices,custom?'custom':minutes)+
+    `<label id="customRefresh" ${custom?'':'hidden'}>刷新间隔（1–1440 分钟）<input type="number" name="customRefreshMinutes" min="1" max="1440" step="1" required value="${minutes||''}"></label>`
 }
 export async function settings({save,action,doImport},index=0){
   const [info,p,cloud,tr,ai,mirror,feedMode]=await Promise.all(['info','preferences','cloudStatus','translationStatus','aiStatus','mirrorStatus','feedAlertMode'].map(k=>call(k)))
   const choose=(key,label,items,def)=>select(key,label,items,p[key]||def)
   const row=(name,ico,label,desc)=>`<button type="button" class="settingsRow" data-settings-action="${name}">${icon(ico)}<span class="grow"><b>${label}</b><small>${esc(desc)}</small></span>${icon('chevron-right')}</button>`
   const pages=[
-    choose('theme','主题模式',{system:'跟随系统',light:'浅色',dark:'深色'},'system')+
+    '<div class="grid">'+choose('theme','主题模式',{system:'跟随系统',light:'浅色',dark:'深色'},'system')+
     choose('accent','主题色',{blue:'蓝色',teal:'青绿',purple:'紫色',orange:'橙色',rose:'玫红',slate:'石板灰'},'blue')+
     choose('language','界面语言',{zh:'简体中文',en:'English',system:'跟随系统'},'zh')+
-    choose('density','列表间距',{comfortable:'舒适',compact:'紧凑'},'comfortable')+
-    choose('sidebarOrder','侧栏分组顺序',groups,Object.keys(groups)[0]),
+    choose('density','列表间距',{comfortable:'舒适',compact:'紧凑'},'comfortable')+'</div>'+
+    sidebarControls(p),
     `<div class="information"><h3>本地文献库</h3><p class="selectable" translate="no">${esc(info.root)}</p><p>导入的 PDF 在此保留独立副本。卸载后文库仍保存在本机。</p></div>`+
     row('storage','folder-open','打开文库文件夹','查看本机保存的文献和附件')+
     row('mirror','folders','保存文库副本',mirror.folder||'按分类保存 PDF 和文献信息，方便在文件夹中查看')+
     row('web-new','globe','添加常用网站','将学术网站加入左侧栏')+
     row('feed-new','rss','添加 RSS 订阅','订阅 RSS 或 Atom 频道')+
-    select('feedAlertMode','订阅更新提醒',{system:'Windows 通知和应用内提醒',app:'仅应用内提醒',off:'关闭提醒'},feedMode)+
-    '<p class="hint">运行时每小时检查一次。手动刷新也会提醒。首次添加订阅时不提醒。</p>',
+    '<div class="grid">'+feedControls(p.feedRefreshMinutes)+
+    select('feedAlertMode','订阅更新提醒',{system:'Windows 通知和应用内提醒',app:'仅应用内提醒',off:'关闭提醒'},feedMode)+'</div>'+
+    '<p class="hint">开启自动刷新后，启动时会检查全部订阅，之后按所选间隔刷新。关闭提醒不影响刷新。首次添加订阅时不提醒。</p>',
     choose('readerTheme','阅读背景',{last:'记住每篇文献的背景',original:'原色',paper:'纸色',mint:'浅绿',night:'夜间'},'last')+
     choose('readerZoom','页面缩放',{last:'上次缩放比例',width:'适合宽度',page:'整页显示'},'last')+
     choose('readerLayout','页面布局',{last:'上次使用的布局',continuous:'连续滚动',spread:'双页'},'last')+
@@ -50,6 +53,15 @@ export async function settings({save,action,doImport},index=0){
     choose('bibPattern','BibTeX 引用键规则',{auto:'自动生成',authorYear:'作者 + 年份',authorYearTitle:'作者 + 年份 + 标题首词',yearAuthor:'年份 + 作者',keyTitle:'标题首词 + 年份'},'auto')+
     '<p class="hint">已有的自定义引用键保持不变。同批导出时重名会自动添加序号。</p>',
     `<div class="flex"><img src="logo.png" alt="" width="50" style="border-radius:12px"><div class="grow"><h2>Citeora</h2><p class="hint">Windows ${esc(info.version)} · x64</p></div>${repositoryLink}</div>
+     <div class="updatePanel">
+       <div class="between"><label class="check"><input type="checkbox" name="autoCheckUpdates" ${p.autoCheckUpdates?'checked':''}>自动检查更新</label>
+         <button class="outline" type="button" id="checkUpdates">${icon('refresh-cw')}检查更新</button></div>
+       <p class="hint">启动时和运行期间每 6 小时检查一次 GitHub 正式版。安装前会请你确认。</p>
+       <div class="flex"><span class="grow" id="updateStatus" role="status"></span>
+         <button type="button" class="primary" id="downloadUpdate" hidden>下载更新</button>
+         <button type="button" class="primary" id="installUpdate" hidden>退出并安装</button></div>
+       <progress id="updateProgress" max="100" hidden></progress>
+     </div>
      <div class="information"><h3>使用指南</h3><p>拖入文件即可导入。右键管理分类或文献，拖动文献到分类，按住 Ctrl 或 Shift 多选文献。单独导入 PDF 后，可在详情中点击“补全信息”。</p>
      <p>Ctrl+O 导入文件　Ctrl+K 搜索</p><p>Ctrl+N 新建文献　Ctrl+E 导出引用</p></div>`+
      row('guide','book-open','查看使用说明','了解如何管理文献、备份和同步')+
@@ -64,13 +76,35 @@ export async function settings({save,action,doImport},index=0){
     form.querySelector('.settingsLayout main').scrollTop=0
   }
   show(index)
+  bindUpdates(form)
+  const saved=()=>{if(form.isConnected)$('settingsState').textContent='已保存'}
+  bindSidebar(form,async patch=>{await save(patch);saved()})
   form.onchange=async e=>{
     const el=e.target
-    if(el.tagName!=='SELECT')return
     try{
-      if(el.name==='feedAlertMode')await call('setFeedAlertMode',el.value)
-      else await save({[el.name]:el.value})
-      if($('settingsState'))$('settingsState').textContent='已保存'
+      if(el.name==='feedRefreshMinutes'||el.name==='customRefreshMinutes'){
+        const custom=form.elements.feedRefreshMinutes.value==='custom'
+        $('customRefresh').hidden=!custom
+        const input=form.elements.customRefreshMinutes
+        if(custom&&el!==input){input.focus();input.select();return}
+        if(custom&&!input.checkValidity()){
+          input.value=p.feedRefreshMinutes||''
+          if(Object.hasOwn(refreshChoices,p.feedRefreshMinutes)){
+            form.elements.feedRefreshMinutes.value=p.feedRefreshMinutes
+            $('customRefresh').hidden=true
+          }
+          throw Error('请输入 1 到 1440 之间的整数分钟数。')
+        }
+        const minutes=Number(el.value)
+        await save({feedRefreshMinutes:minutes})
+        p.feedRefreshMinutes=minutes
+        input.value=minutes||''
+      }else if(el.name==='autoCheckUpdates')await save({autoCheckUpdates:el.checked})
+      else if(el.name==='feedAlertMode')await call('setFeedAlertMode',el.value)
+      else if(el.tagName==='SELECT')await save({[el.name]:el.value})
+      else return
+      if(form.isConnected)$('formError').textContent=''
+      saved()
     }catch(err){report(err)}
   }
   form.addEventListener('click',async e=>{

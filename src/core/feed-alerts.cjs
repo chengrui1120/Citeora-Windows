@@ -89,7 +89,7 @@ function feedActions(lib,win,context={},electron=desktopNotifications){
     running.set(id,task)
     return task
   }
-  async function refreshAll(){
+  async function refreshAll(preferredId){
     const updates=[],waiting=[]
     let timer
     const flush=()=>{
@@ -98,21 +98,28 @@ function feedActions(lib,win,context={},electron=desktopNotifications){
       if(waiting.length&&alive())announce(waiting.splice(0))
     }
     try{
-      const ids=lib.db.prepare('SELECT id FROM feeds ORDER BY id').all()
-      for(const {id} of ids){
-        if(!alive()||context.importing)break
-        // The manual refresh owns any alert for a request already in progress.
-        if(running.has(id))continue
-        try{
-          const update=await refreshOne(id)
-          updates.push(update)
-          if(update.added){
-            waiting.push(update)
-            // Slow or unavailable feeds shouldn't delay all other alerts.
-            if(!timer)timer=setTimeout(flush,12000)
-          }
-        }catch{/* Preserve cached articles and continue refreshing other feeds. */}
+      const ids=lib.db.prepare('SELECT id FROM feeds ORDER BY (id=?) DESC,id').all(preferredId)
+      // The reader's current feed goes first. Limit the number of XML bodies
+      // in memory while allowing a responsive feed to pass a stalled one.
+      const queue=ids.values()
+      async function worker(){
+        for(const {id} of queue){
+          if(!alive()||context.importing)break
+          // The manual refresh owns any alert for a request already in progress.
+          if(running.has(id))continue
+          try{
+            const update=await refreshOne(id)
+            updates.push(update)
+            if(ids.length>1&&alive())context.feedProgress?.(update)
+            if(update.added){
+              waiting.push(update)
+              // Slow or unavailable feeds shouldn't delay all other alerts.
+              if(!timer)timer=setTimeout(flush,12000)
+            }
+          }catch{/* Preserve cached articles and continue refreshing other feeds. */}
+        }
       }
+      await Promise.all([worker(),worker()])
     }finally{flush()}
     return updates
   }
@@ -132,9 +139,9 @@ function feedActions(lib,win,context={},electron=desktopNotifications){
       })
       lib.setFeed(feed)
     },
-    refreshFeeds:async (id=0)=>{
+    refreshFeeds:async (id=0,preferredId=0)=>{
       if(!id){
-        if(!batch)batch=refreshAll().finally(()=>{batch=null})
+        if(!batch)batch=refreshAll(preferredId).finally(()=>{batch=null})
         return batch
       }
       const owner=!running.has(id)

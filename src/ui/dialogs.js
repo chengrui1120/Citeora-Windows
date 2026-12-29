@@ -62,7 +62,7 @@ export function feedEditor(feed,update) {
   modal(feed.id?'编辑订阅源':'添加 RSS 订阅',
     input('url','RSS / Atom 地址',feed.url,'type="url" required placeholder="https://"')+
     input('title','名称（选填）',feed.title,'placeholder="自动获取频道名称"')+
-    '<p class="hint">订阅内容保存在本机。应用运行期间每小时刷新，保留最近 500 篇文章。</p>',
+    '<p class="hint">本机保留最近 500 篇文章。可在“文献与存储”中统一设置订阅刷新间隔。</p>',
     feed.id?'保存':'订阅',async f=>{
       const id=await call('feed',{id:feed.id,url:f.get('url').trim(),title:f.get('title').trim()})
       await update(id)

@@ -44,6 +44,10 @@ node test/smoke.cjs $program
 if($LASTEXITCODE){throw 'Library smoke test failed'}
 node test/feed-alerts-smoke.cjs $program
 if($LASTEXITCODE){throw 'Feed notification smoke test failed'}
+node test/layout-smoke.cjs $program
+if($LASTEXITCODE){throw 'Sidebar and feed controls failed'}
+node test/updates-smoke.cjs $program
+if($LASTEXITCODE){throw 'Software update test failed'}
 node test/services-smoke.cjs $program
 if($LASTEXITCODE){throw 'Services smoke test failed'}
 node test/huawei-smoke.cjs $program

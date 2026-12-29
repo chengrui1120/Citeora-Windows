@@ -1,3 +1,5 @@
+import {sidebarSections} from './sidebar.js'
+import {watchUpdates,renderUpdate} from './updates.js'
 import {watchFeedAlerts} from './feed-alerts.js'
 import {openGuide} from './guide.js'
 import {$,esc,call,errorText,icon,btn,icons,modal,confirmAction,input,menu,choose,detailsBox,report,notify,tree,statusNames} from './common.js'
@@ -61,10 +63,12 @@ async function loadPrefs(){
   applyTheme(prefs.theme||'system')
   document.documentElement.dataset.density=prefs.density||'comfortable'
   setLanguage(prefs.language||'zh')
+  renderUpdate()
 }
 async function savePrefs(patch){
   await call('updatePrefs',patch)
   await loadPrefs()
+  if('feedRefreshMinutes' in patch)scheduleFeeds()
   render()
 }
 async function afterSync(){
@@ -156,7 +160,6 @@ function sidebar(){
   const counts={all:all.length,stars:all.filter(i=>i.isStarred).length,reading:all.filter(i=>i.readStatus===1).length,
     trash:data.items.length-all.length,recent:all.filter(i=>Date.now()-i.dateAdded<=oneWeek).length,loose:all.filter(i=>!i.collectionIds.length).length}
   const row=(key,ico)=>navRow(key,names[key],ico,counts[key],nav)
-  const group=(label,act='',tooltip='')=>`<div class="group">${label}${act?btn(act,'plus',tooltip):''}</div>`
   const collection=(parent,d=0)=>folders.filter(c=>c.parentId===parent).map(c=>{
     const sub=folders.some(child=>child.parentId===c.id),show=!folded.has(c.id)
     const arrow=sub?btn('fold',show?'chevron-down':'chevron-right',show?'折叠':'展开','toggle',c.id):''
@@ -166,20 +169,20 @@ function sidebar(){
   const byTag=new Map()
   for(const it of all)for(const t of it.tags)byTag.set(t,(byTag.get(t)||0)+1)
   let text=row('all','library-big')+row('recent','clock-3')+row('stars','star')+row('reading','book-open')+row('loose','inbox')+row('trash','trash-2')
-  const parts={library:text}
-  text=group('我的分类','folder-new','新建分类')+collection(0)
+  const parts={library:{body:text}}
+  text=collection(0)
   if(!folders.length)text+=btn('folder-new','folder-plus','新建分类','sideadd','','新建分类')
-  parts.folders=text
-  text=''
-  if(byTag.size)text+=group('标签')+[...byTag].sort((a,b)=>a[0].localeCompare(b[0],'zh')).map(([t,n])=>navRow('t:'+t,t,'tag',n,nav)).join('')
-  parts.tags=text
-  text=group('RSS 订阅','feed-new','添加订阅源')+feeds.map(f=>navRow('f:'+f.id,f.title,'rss',f.unreadCount??f.articles.filter(a=>!a.read).length,nav,btn('feed-menu','ellipsis','订阅操作','mini',f.id))).join('')
+  parts.folders={action:btn('folder-new','plus','新建分类'),body:text}
+  text=[...byTag].sort((a,b)=>a[0].localeCompare(b[0],'zh')).map(([t,n])=>navRow('t:'+t,t,'tag',n,nav)).join('')
+  parts.tags={body:text||'<p class="sidebarEmpty">暂无标签</p>'}
+  text=feeds.map(f=>navRow('f:'+f.id,f.title,'rss',f.unreadCount??f.articles.filter(a=>!a.read).length,nav,btn('feed-menu','ellipsis','订阅操作','mini',f.id))).join('')
   if(!feeds.length)text+=btn('feed-new','rss','添加订阅源','sideadd','','添加订阅源')
-  parts.feeds=text
+  parts.feeds={action:btn('feed-new','plus','添加订阅源'),body:text}
   const sites=prefs.websites||[]
-  parts.sites=group('常用网站','web-new','添加常用网站')+sites.map((s,i)=>navRow('w:'+i,s.name,'globe','',nav,btn('web-menu','ellipsis','网站操作','mini',i))).join('')
-  if(!sites.length)parts.sites+=btn('web-new','globe','添加常用网站','sideadd','','添加网站')
-  $('navigation').innerHTML=(prefs.sidebarOrder||'library,folders,tags,feeds,sites').split(',').map(k=>parts[k]).join('')
+  text=sites.map((s,i)=>navRow('w:'+i,s.name,'globe','',nav,btn('web-menu','ellipsis','网站操作','mini',i))).join('')
+  if(!sites.length)text+=btn('web-new','globe','添加常用网站','sideadd','','添加网站')
+  parts.sites={action:btn('web-new','plus','添加常用网站'),body:text}
+  $('navigation').innerHTML=sidebarSections(prefs,parts)
 }
 function libraryItems(){
   const terms=searchText().split(/\s+/)
@@ -379,31 +382,25 @@ async function openFeed({id,first}){
 }
 async function reloadFeed(f){
   if(f)notify('正在更新订阅…')
-  const updates=await call('refreshFeeds',f?.id||0)
-  if(!updates.length)return
-  const byId=new Map(updates.map(u=>[u.id,u]))
-  for(const source of data.feeds){
-    const update=byId.get(source.id)
-    if(!update||update.updatedAt<source.updatedAt)continue
-    source.updatedAt=update.updatedAt
-    source.articleCount=update.articleCount
-    source.unreadCount=update.unreadCount
-  }
-  const selectedFeed=feed()
-  if(selectedFeed&&byId.has(selectedFeed.id)){
-    const detail=await call('feedDetail',selectedFeed.id)
-    if(feed()===selectedFeed){
-      const key=articleKey(selectedFeed.articles[articleIndex])
-      assignFeed(selectedFeed,detail)
-      articleIndex=key?detail.articles.findIndex(a=>articleKey(a)===key):-1
-      renderFeed(selectedFeed)
-    }
-  }
-  // Only the active subscription and sidebar changed. Leave the selected
-  // paper and any note or collection being edited completely untouched.
-  sidebar()
-  icons()
+  const updates=await call('refreshFeeds',f?.id||0,activeFeedId())
+  for(const update of updates)await applyFeedUpdate(update)
   if(f)notify('订阅已更新')
+}
+async function applyFeedUpdate({id,updatedAt,articleCount,unreadCount}){
+  const source=data.feeds.find(row=>row.id===id)
+  if(!source||source.updatedAt>=updatedAt)return
+  Object.assign(source,{updatedAt,articleCount,unreadCount})
+  // Don't redraw the library or disturb edits while each feed finishes.
+  const count=document.querySelector(`[data-nav="f:${id}"] .count`)
+  if(count)count.textContent=unreadCount
+  if(source!==feed())return
+  const detail=await call('feedDetail',id)
+  if(source!==feed()||detail.updatedAt<source.updatedAt)return
+  const key=articleKey(source.articles[articleIndex])
+  assignFeed(source,detail)
+  articleIndex=key?detail.articles.findIndex(a=>articleKey(a)===key):-1
+  renderFeed(source)
+  icons()
 }
 function setSort(key,direction){
   asc=direction??(sort===key?!asc:['title','author'].includes(key))
@@ -443,6 +440,7 @@ async function action(name,arg,anchor){
     case 'right':setPanel('details',!$('details').hidden);break
     case 'theme':return savePrefs({theme:document.documentElement.dataset.theme==='dark'?'light':'dark'})
     case 'settings':return settings({save:savePrefs,action,doImport})
+    case 'show-update':return settings({save:savePrefs,action,doImport},7)
     case 'guide':return openGuide()
     case 'cloud':await releaseReaders();return cloudDialog(afterSync)
     case 'harmony-source':await releaseReaders();return folderDialog(afterSync)
@@ -693,6 +691,21 @@ document.addEventListener('drop',async e=>{
     }
   }catch(err){report(err)}
 })
+let feedTimer,feedRefresh
+function refreshSubscriptions(){
+  if(!data.feeds.length||!prefs.feedRefreshMinutes)return
+  // Keep cached articles available while requests are pending or offline.
+  if(!feedRefresh)feedRefresh=reloadFeed().catch(()=>{}).finally(()=>{feedRefresh=null})
+  return feedRefresh
+}
+function scheduleFeeds(){
+  const wasOff=feedTimer===undefined
+  clearInterval(feedTimer)
+  feedTimer=undefined
+  if(!prefs.feedRefreshMinutes)return
+  feedTimer=setInterval(refreshSubscriptions,prefs.feedRefreshMinutes*60000)
+  if(wasOff)void refreshSubscriptions()
+}
 async function boot(){
   await loadPrefs()
   osTheme.addEventListener('change',()=>applyTheme(theme))
@@ -716,9 +729,10 @@ async function boot(){
     const status=await call('mirrorStatus')
     if(status.auto&&!status.busy)await call('mirrorRun').catch(report)
   },900000)
-  setInterval(async()=>{
-    if(data.feeds.length)try{await reloadFeed()}catch{ /* retain the cached articles when offline */ }
-  },3600000)
+  window.citeora.onFeedProgress(update=>applyFeedUpdate(update).catch(()=>{}))
+  scheduleFeeds()
+  watchUpdates()
+  window.addEventListener('online',refreshSubscriptions)
 }
 window.addEventListener('unhandledrejection',e=>report(e.reason))
 boot().catch(report)

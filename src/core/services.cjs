@@ -6,7 +6,7 @@ const fs=require('node:fs')
 const {createStorage}=require('./cloud-storage.cjs')
 const {syncLibrary}=require('./cloud-sync.cjs')
 const {translate,askAI}=require('./translation.cjs')
-const {preferences,savePrefs}=require('./preferences.cjs')
+const {preferences,savePrefs,devicePreferences,saveDevicePrefs,isDevicePreference}=require('./preferences.cjs')
 
 function serviceActions(lib,safeStorage,pick,context={}) {
   const busy=new Set()
@@ -151,8 +151,12 @@ function serviceActions(lib,safeStorage,pick,context={}) {
         return await require('./compat-pull.cjs').pullCatalog(lib,{get:storage.get},'dav:'+identity(c))
       }finally{busy.delete('cloud')}
     },
-    preferences:()=>preferences(lib),
-    updatePrefs:values=>lib.transaction(()=>savePrefs(lib,values)),
+    preferences:()=>({...preferences(lib),...devicePreferences(lib)}),
+    updatePrefs:values=>lib.transaction(()=>{
+      const entries=Object.entries(values)
+      saveDevicePrefs(lib,Object.fromEntries(entries.filter(([k])=>isDevicePreference(k))))
+      savePrefs(lib,Object.fromEntries(entries.filter(([k])=>!isDevicePreference(k))))
+    }),
     cloudStatus,
     cloudPick:()=>pick('选择本机网盘同步文件夹'),
     huaweiFolder:()=>{

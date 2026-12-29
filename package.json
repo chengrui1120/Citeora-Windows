@@ -1,6 +1,6 @@
 {
   "name": "citeora-windows",
-  "version": "2.5.1",
+  "version": "2.5.2",
   "productName": "Citeora",
   "description": "Citeora Windows 学术文献管理器",
   "author": "周成瑞",
@@ -20,6 +20,8 @@
     "test:services": "node test/services-smoke.cjs",
     "test:copy": "node test/copy-smoke.cjs",
     "test:alerts": "node test/feed-alerts-smoke.cjs",
+    "test:layout": "node test/layout-smoke.cjs",
+    "test:updates": "node test/updates-smoke.cjs",
     "test:stability": "node test/stability-smoke.cjs",
     "test:pdf-load": "node test/reader-pressure.cjs",
     "test:dav": "node test/dav-ui-smoke.cjs"

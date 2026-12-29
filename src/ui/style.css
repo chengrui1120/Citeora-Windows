@@ -55,6 +55,8 @@ kbd{font-family:inherit;color:var(--muted);font-size:11px;line-height:1.55;lette
 #navigation .group{display:flex;justify-content:space-between;align-items:center;margin:18px 4px 4px 12px;font-size:12px;font-weight:600;color:var(--muted)}
 #navigation .group .icon{width:26px;min-height:26px;height:26px}
 #navigation .group .icon svg{width:15px}
+#navigation section:first-child .group{margin-top:0}
+.sidebarEmpty{margin:5px 12px;color:var(--muted);font-size:12px}
 .navitem,#sidebar footer button{display:flex;align-items:center;color:var(--text);font-size:13px;height:36px;gap:11px;cursor:pointer;margin:1px 0;border-radius:7px}
 .navitem{padding:0 12px}
 .navitem svg,#sidebar footer svg{color:var(--muted)}
@@ -176,6 +178,7 @@ dialog .error{color:var(--warn);font-size:12px;overflow-wrap:anywhere}
 dialog.preferences{width:min(790px,95vw)}
 .preferences .dialogBody{padding:0;gap:0}
 .preferences #formError:empty{display:none}
+.preferences #formError:not(:empty){padding:6px 22px}
 .settingsLayout{display:grid;grid-template-columns:190px 1fr;height:min(500px,65vh);min-height:250px}
 .settingsLayout nav{padding:13px 10px;background:var(--side);border-right:1px solid var(--line);overflow:auto}
 .settingsLayout nav button{width:100%;height:40px;justify-content:flex-start;gap:10px;font-size:14px}
@@ -187,6 +190,21 @@ dialog.preferences{width:min(790px,95vw)}
 .settingsRow b{font-weight:550}
 .settingsRow small{display:block;font-size:12px;color:var(--muted);margin-top:2px;overflow-wrap:anywhere}
 .settingsRow>svg:last-child{color:var(--muted)}
+.layoutRows,.updatePanel{border:1px solid var(--line);border-radius:9px;background:var(--panel)}
+.layoutRows{margin-top:9px}
+.layoutRow{display:flex;align-items:center;gap:4px;padding:3px 8px}
+.layoutRow+.layoutRow{border-top:1px solid var(--line)}
+.layoutGrip{display:grid;place-items:center;padding:6px;color:var(--muted);cursor:grab}
+.layoutGrip svg{pointer-events:none}
+.layoutRow.dropAbove{box-shadow:inset 0 2px var(--accent)}
+.layoutRow.dropBelow{box-shadow:inset 0 -2px var(--accent)}
+.layoutRow label:has(input:not(:checked)){color:var(--muted)}
+.updatePanel{padding:12px}
+.updatePanel p{margin-top:6px}
+.updatePanel .flex:has(#updateStatus:not(:empty)){margin-top:10px}
+#updateStatus{font-size:13px;overflow-wrap:anywhere}
+#updateProgress{width:100%;accent-color:var(--accent)}
+#updateAvailable{margin:6px 10px;padding:7px 10px;white-space:normal;color:var(--accent);background:var(--active);text-align:left}
 #details .extras{display:flex;gap:7px;flex-wrap:wrap;align-items:center;margin-top:9px}
 #details .extras button{flex:1}
 #details .extras button svg{width:15px}
