@@ -143,17 +143,144 @@
       }
       line.count++;
     });
-    lines.forEach(function (line) {
-      line.chars[line.chars.length - 1].lineBreakAfter = true;
-    });
     return lines;
+  }
+
+  // Some journals draw inline mathematics as image masks or paths, with
+  // no corresponding characters in getTextContent(). Inspect the unmarked
+  // page once, at bounded resolution. Never read pixels while dragging.
+  function pageInk(shell, viewport) {
+    var source = shell.querySelector('canvas');
+    if (!source || !source.width || !source.height) return null;
+    var sample = document.createElement('canvas');
+    var ratio = Math.min(1, 1050 / source.width, 1400 / source.height);
+    sample.width = Math.max(1, Math.round(source.width * ratio));
+    sample.height = Math.max(1, Math.round(source.height * ratio));
+    try {
+      var ctx = sample.getContext('2d', { willReadFrequently: true });
+      ctx.drawImage(source, 0, 0, sample.width, sample.height);
+      var pixels = ctx.getImageData(0, 0, sample.width, sample.height);
+      return { data: pixels.data, width: pixels.width, height: pixels.height,
+        sx: pixels.width / viewport.width, sy: pixels.height / viewport.height,
+        remaining: pixels.width * pixels.height * 3 };
+    } catch (_) {
+      return null; // Text-only selection still works without canvas readback.
+    } finally {
+      sample.width = sample.height = 0;
+    }
+  }
+
+  // Extend only through actual marks next to a run. A blank gutter, an
+  // indentation or a short paragraph ending must stay blank. Vertical
+  // contrast works for both dark and light paper.
+  function inkEdge(ink, run, direction, limit) {
+    var edge = direction < 0 ? run.left : run.right;
+    if (!ink || ink.remaining <= 0 || run.typicalHeight * ink.sy < 6) return edge;
+    var half = run.typicalHeight * 0.43;
+    var y0 = Math.max(0, Math.floor((run.centerY - half) * ink.sy));
+    var y1 = Math.min(ink.height - 1, Math.ceil((run.centerY + half) * ink.sy));
+    var stop = Math.round(limit * ink.sx);
+    var gap = Math.ceil(run.typicalHeight * ink.sx * 0.84);
+    var start = Math.round(edge * ink.sx), last = start;
+    for (var x = direction < 0 ? start - 1 : start; (stop - x) * direction > 0; x += direction) {
+      if (ink.remaining <= 0 || x < 0 || x >= ink.width || Math.abs(x - last) > gap) break;
+      var low = 255, high = 0;
+      ink.remaining -= y1 - y0 + 1;
+      for (var y = y0; y <= y1; y++) {
+        var value = ink.data[(y * ink.width + x) * 4 + 1];
+        low = Math.min(low, value);
+        high = Math.max(high, value);
+        if (high - low > 45) { last = x; break; }
+      }
+    }
+    return Math.abs(last - start) < gap * 0.35 ? edge : (last + (direction > 0 ? 1 : 0)) / ink.sx;
+  }
+
+  // A stacked limit under a summation can occupy the extra leading
+  // between two lines. Only examine the gap between joined text runs,
+  // never the whole column or the next line of text.
+  function findLowerLimits(ink, row, next) {
+    if (!ink || !next || row.runs.length < 2 || next.left >= row.right || next.right <= row.left) return;
+    var leading = (next.top - row.bottom) / row.typicalHeight;
+    if (leading < 0.42 || leading > 1) return;
+    var top = Math.ceil(row.bottom * ink.sy) + 1;
+    var bottom = Math.min(ink.height, Math.floor(next.top * ink.sy));
+    if (bottom - top < 3) return;
+    for (var i = 1; i < row.runs.length; i++) {
+      var x0 = Math.ceil(row.runs[i - 1].right * ink.sx);
+      var x1 = Math.min(ink.width, Math.floor(row.runs[i].left * ink.sx));
+      ink.remaining -= (x1 - x0) * (bottom - top);
+      if (ink.remaining < 0) return;
+      var left = x1, right = x0;
+      for (var x = x0; x < x1; x++) {
+        var low = 255, high = 0;
+        for (var y = top; y < bottom; y++) {
+          var v = ink.data[(y * ink.width + x) * 4 + 1];
+          low = Math.min(low, v);
+          high = Math.max(high, v);
+        }
+        if (high - low > 45) { left = Math.min(left, x); right = x + 1; }
+      }
+      if (right - left < row.typicalHeight * ink.sx * 0.25) continue;
+      if (!row.limits) row.limits = [];
+      row.limits.push({ left: left / ink.sx, right: right / ink.sx, top: row.bottom,
+        bottom: next.top, lowerLimit: true });
+    }
+  }
+
+  // PDF text runs on one baseline can differ by a fraction of a pixel at
+  // some zoom levels. Bucket by baseline first, then sort within the row.
+  // Each run keeps its original DOM offsets, even when painted out of order.
+  function visualLines(lines, shell, viewport) {
+    var sorted = lines.filter(function (line) { return line.count; })
+      .sort(function (a, b) { return a.centerY - b.centerY; });
+    var ink = sorted.length > 1 && pageInk(shell, viewport);
+    var rows = [];
+    for (var i = 0; i < sorted.length;) {
+      var first = sorted[i], j = i + 1;
+      while (j < sorted.length && sorted[j].centerY - first.centerY <
+          Math.min(first.typicalHeight, sorted[j].typicalHeight) * 0.23) j++;
+      var band = sorted.slice(i, j).sort(function (a, b) { return a.left - b.left; });
+      var row = null;
+      band.forEach(function (run, index) {
+        var prev = band[index - 1], next = band[index + 1];
+        var left = inkEdge(ink, run, -1, prev ? prev.right : 0);
+        var right = inkEdge(ink, run, 1, next ? next.left : viewport.width);
+        var em = run.typicalHeight;
+        // Do not join text across empty space. Only bridge an actual
+        // inline graphic, with ink connecting both sides of the gap.
+        if (row && run.left >= prev.right && left < prev.right + em * 0.84 &&
+            row.right > run.left - em * 0.84 && (left < run.left || row.right > prev.right)) {
+          row.runs.push(run);
+          row.right = right;
+          row.top = Math.min(row.top, run.top);
+          row.bottom = Math.max(row.bottom, run.bottom);
+          row.slot = Math.min(row.slot, run.id);
+        } else {
+          row = { runs: [run], slot: run.id, left: left, right: right, top: run.top, bottom: run.bottom,
+            centerY: first.centerY, typicalHeight: run.typicalHeight };
+          rows.push(row);
+        }
+      });
+      i = j;
+    }
+    rows.sort(function (a, b) { return a.slot - b.slot; });
+    rows.forEach(function (row, id) { row.id = id; });
+    rows = columnOrder(rows, viewport.width) || rows;
+    rows.forEach(function (row, id) {
+      findLowerLimits(ink, row, rows[id + 1]);
+      row.runs.forEach(function (run) { run.visualId = id; });
+      var last = row.runs[row.runs.length - 1];
+      last.chars[last.chars.length - 1].lineBreakAfter = true;
+    });
+    return rows;
   }
 
   // Some journal PDFs paint L1 R1 L2 R2. A DOM Range from L1 to L2 then
   // includes R1. Only change order where repeated rows establish a gutter.
   function columnOrder(lines, width) {
     if (lines.length < 4 || !width) return null;
-    var sorted = lines.filter(function (l) { return l.count; })
+    var sorted = lines.slice()
       .sort(function (a, b) { return a.centerY - b.centerY || a.left - b.left; });
     var cuts = [];
     for (var i = 1; i < sorted.length; i++) {
@@ -191,11 +318,24 @@
       else band.push(line);
     });
     finishBand();
+    return changed ? order : null;
+  }
+
+  function readingOrder(order) {
+    var offset = 0, changed = false;
+    order.forEach(function (row) {
+      row.runs.forEach(function (run) {
+        run.readStart = offset;
+        if (offset !== run.start || row.runs.length > 1) changed = true;
+        offset += run.chars.length;
+      });
+    });
     if (!changed) return null;
     var result = [];
-    order.forEach(function (line) {
-      line.readStart = result.length;
-      line.chars.forEach(function (ch) { result.push(ch); });
+    order.forEach(function (row) {
+      row.runs.forEach(function (run) {
+        run.chars.forEach(function (ch) { result.push(ch); });
+      });
     });
     return result;
   }
@@ -285,6 +425,7 @@
     });
 
     var lines = buildLines(chars);
+    var rows = visualLines(lines, shell, viewport);
     var model = {
       pageIndex: pageIndex,
       pageNumber: pageIndex + 1,
@@ -293,7 +434,8 @@
       viewport: viewport,
       chars: chars,
       lines: lines,
-      reading: columnOrder(lines, shellRect.width),
+      rows: rows,
+      reading: readingOrder(rows),
       nodeMaps: nodeMaps
     };
     shell._citeoraTextModel = model;
@@ -358,6 +500,8 @@
   function textFromChars(chars, from, to) {
     var line = '', rows = [];
     for (var i = from; i < to; i++) {
+      if (line && i > from && chars[i].lineId !== chars[i - 1].lineId &&
+          !/\s$/.test(line) && !/^[\s,.;:!?)]/.test(chars[i].c)) line += ' ';
       line += chars[i].c;
       if (chars[i].lineBreakAfter || i + 1 === to) {
         rows.push(line.trimEnd());
@@ -367,21 +511,22 @@
     return rows.join('\n').trim();
   }
 
-  function rectsFromChars(chars, from, to) {
+  function rectsFromChars(chars, from, to, model) {
     var localRects = [];
     var rect = null;
     // Group consecutive glyphs without allocating an array per line. Leading
     // and trailing spaces stay outside the bounds while internal gaps remain.
     for (var i = from; i < to; i++) {
       var character = chars[i];
-      if (rect && rect.lineId !== character.lineId) {
+      if (!isVisibleCharacter(character)) continue;
+      var lineId = model ? model.lines[character.lineId].visualId : character.lineId;
+      if (rect && rect.lineId !== lineId) {
         if (rect.right - rect.left >= 0.5 && rect.bottom - rect.top >= 0.5) localRects.push(rect);
         rect = null;
       }
-      if (!isVisibleCharacter(character)) continue;
       var bounds = character.rawRect;
       if (!rect) {
-        rect = { lineId: character.lineId, left: bounds.left, top: bounds.top,
+        rect = { lineId: lineId, left: bounds.left, top: bounds.top,
           right: bounds.right, bottom: bounds.bottom };
       } else {
         rect.left = Math.min(rect.left, bounds.left);
@@ -399,8 +544,20 @@
     var to = clamp(Math.max(start, end), 0, model.chars.length);
     if (from === to) return null;
     var chars = model.reading || model.chars;
-    var rects = rectsFromChars(chars, from, to);
-    if (!rects.length) return null;
+    var lines = rectsFromChars(chars, from, to, model);
+    if (!lines.length) return null;
+    // A drag can start or end halfway through a line. Only extend the
+    // sides traversed by the selection, never its two actual endpoints.
+    var rects = [];
+    lines.forEach(function (rect, i) {
+      var row = model.rows[rect.lineId];
+      if (i > 0) rect.left = Math.min(rect.left, row.left);
+      if (i + 1 < lines.length) rect.right = Math.max(rect.right, row.right);
+      rects.push(rect);
+      if (row.limits) row.limits.forEach(function (limit) {
+        if (rect.left <= limit.left && rect.right >= limit.right) rects.push(limit);
+      });
+    });
     if (previewOnly) return { page: model.pageNumber, rects: rects };
     return {
       page: model.pageNumber,
@@ -462,7 +619,7 @@
     }
     var headRange = anchorIsStart ? ranges[ranges.length - 1] : ranges[0];
     var headRect = anchorIsStart
-      ? headRange.rects[headRange.rects.length - 1]
+      ? headRange.rects.findLast(function (r) { return !r.lowerLimit; })
       : headRange.rects[0];
     var headShellRect = focusModel.shell.getBoundingClientRect();
     return {

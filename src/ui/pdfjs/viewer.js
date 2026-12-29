@@ -741,31 +741,86 @@ function hideSelectionColorMenu() {
   quickActions.hidden = true;
 }
 
+// Use the painted lines: a native Range can also include unrelated text in
+// the other column, while the head alone misses the rest of a paragraph.
+function visibleSelectionBounds(captured, view) {
+  var area = null;
+  captured.ranges.forEach(function (range) {
+    var shell = pagesHost.querySelector('.page-shell[data-page="' + range.page + '"]');
+    if (!shell) return;
+    var page = shell.getBoundingClientRect();
+    range.rects.forEach(function (rect) {
+      var left = Math.max(view.left, page.left + rect.left);
+      var right = Math.min(view.right, page.left + rect.right);
+      var top = Math.max(view.top, page.top + rect.top);
+      var bottom = Math.min(view.bottom, page.top + rect.bottom);
+      if (right <= left || bottom <= top) return;
+      if (!area) area = { left: left, right: right, top: top, bottom: bottom };
+      area.left = Math.min(area.left, left);
+      area.right = Math.max(area.right, right);
+      area.top = Math.min(area.top, top);
+      area.bottom = Math.max(area.bottom, bottom);
+      if (captured.anchorIsStart || area.x === undefined) {
+        area.x = (left + right) / 2;
+        area.y = (top + bottom) / 2;
+      }
+    });
+  });
+  return area;
+}
+
 function showSelectionActions(captured) {
   if (!captured || translationBlocked() || !documentHandle || selectionPointerActive) {
     hideSelectionColorMenu();
     return;
   }
   var selection = window.getSelection();
-  if (!selection || !selection.rangeCount || selection.isCollapsed) return;
+  if (!selection || !selection.rangeCount || selection.isCollapsed) return hideSelectionColorMenu();
   trackTranslationRange(selection);
   // Both endpoints invalidate this range. Reuse its final PDF geometry
   // for the immediate translation poll, without remeasuring the selection.
   if (translationRange && translationEnabled) translationRange.captured = captured;
-  var rect = captured.headClientRect;
-  if (!rect || rect.bottom <= 0 || rect.top >= window.innerHeight) return;
+  var host = viewportHost.getBoundingClientRect();
+  var view = { left: host.left, top: host.top, right: host.left + viewportHost.clientWidth,
+    bottom: host.top + viewportHost.clientHeight };
+  var area = visibleSelectionBounds(captured, view);
+  if (!area) return hideSelectionColorMenu();
   quickActions.querySelectorAll('button').forEach(function (button) {
     var action = button.dataset.action;
     button.selectionId = translationId;
     button.hidden = action === 'translate' ? !translationEnabled : annotationsReadOnly && action !== 'copy';
     button.textContent = viewerMessages[action];
   });
+  var margin = 6, gap = 10;
+  quickActions.style.maxWidth = (view.right - view.left - margin * 2) + 'px';
+  quickActions.style.maxHeight = (view.bottom - view.top - margin * 2) + 'px';
   quickActions.hidden = false;
   var bounds = quickActions.getBoundingClientRect();
-  var left = (rect.left + rect.right - bounds.width) / 2;
-  var top = rect.top - bounds.height - 10;
-  quickActions.style.left = clamp(left, 6, window.innerWidth - bounds.width - 6) + 'px';
-  quickActions.style.top = clamp(top > 5 ? top : rect.bottom + 10, 6, window.innerHeight - bounds.height - 6) + 'px';
+  var above = area.top - view.top - margin;
+  var below = view.bottom - area.bottom - margin;
+  var left = area.x - bounds.width / 2, top;
+  if (Math.max(above, below) >= bounds.height) {
+    // Stay near the drag endpoint when both sides fit. Clamping reduces
+    // only the gap when close to the edge of the scrolling viewport.
+    var preferAbove = area.y - area.top <= area.bottom - area.y;
+    top = above >= bounds.height && (preferAbove || below < bounds.height)
+      ? area.top - bounds.height - gap : area.bottom + gap;
+  } else {
+    // A column can fill the entire view. Wrap the actions beside it if
+    // possible, otherwise dock at the edge away from the drag endpoint.
+    var before = area.left - view.left - margin - gap;
+    var after = view.right - area.right - margin - gap;
+    if (Math.max(before, after) >= Math.min(bounds.width, 120)) {
+      quickActions.style.maxWidth = Math.max(before, after) + 'px';
+      bounds = quickActions.getBoundingClientRect();
+      left = before > after ? area.left - gap - bounds.width : area.right + gap;
+      top = area.y - bounds.height / 2;
+    } else {
+      top = area.y > (view.top + view.bottom) / 2 ? view.top : view.bottom - bounds.height;
+    }
+  }
+  quickActions.style.left = clamp(left, view.left + margin, view.right - bounds.width - margin) + 'px';
+  quickActions.style.top = clamp(top, view.top + margin, view.bottom - bounds.height - margin) + 'px';
 }
 
 // Keep focus on the PDF selection. Never use a stale cached range after
@@ -1582,21 +1637,31 @@ function captureTextSelection() {
   return pendingTextSelection;
 }
 
+// Extra boxes below the baseline cover graphical limits for highlighting.
+// A rule through or under a line of text is drawn just once.
+function positionsForMark(captured, mode) {
+  if (mode !== 'underline' && mode !== 'strikeout') return captured.positions;
+  return captured.ranges.map(function (range) {
+    return { pageIndex: range.pageIndex, rects: range.position.rects.filter(function (_, i) {
+      return !range.rects[i].lowerLimit;
+    }) };
+  });
+}
+
 function applyPendingTextHighlight() {
   if (annotationsReadOnly || !pendingTextSelection || !pendingTextSelection.positions ||
       pendingTextSelection.positions.length === 0) return false;
   rememberHistory();
   var mode = pendingAnnotationMode || 'textHighlight';
+  var positions = positionsForMark(pendingTextSelection, mode);
   var annotation = {
     schemaVersion: 2,
     id: nextAnnotationId(), page: pendingTextSelection.page, type: mode,
     color: annotationColor.toLowerCase(), opacity: isDarkTheme ? 0.3 : 0.4, x: 0, y: 0, w: 0, h: 0,
-    text: pendingTextSelection.text, points: [], position: pendingTextSelection.positions[0],
+    text: pendingTextSelection.text, points: [], position: positions[0],
     selection: { anchor: pendingTextSelection.anchor, head: pendingTextSelection.head }
   };
-  if (pendingTextSelection.positions.length > 1) {
-    annotation.positions = pendingTextSelection.positions;
-  }
+  if (positions.length > 1) annotation.positions = positions;
   annotations.push(annotation);
   pendingTextSelection = null;
   pendingAnnotationMode = null;
@@ -3464,15 +3529,16 @@ window.createAnnotationFromSelection = function (color, mode) {
   if (!captured || !captured.positions || captured.positions.length === 0) return 'no_selection';
   rememberHistory();
   var annType = (mode === 'underline' || mode === 'strikeout') ? mode : 'textHighlight';
+  var positions = positionsForMark(captured, annType);
   var annotation = {
     schemaVersion: 2,
     id: nextAnnotationId(), page: captured.page, type: annType,
     color: (color || annotationColor).toLowerCase(),
     opacity: isDarkTheme ? 0.3 : 0.4, x: 0, y: 0, w: 0, h: 0,
-    text: captured.text, points: [], position: captured.positions[0],
+    text: captured.text, points: [], position: positions[0],
     selection: { anchor: captured.anchor, head: captured.head }
   };
-  if (captured.positions.length > 1) annotation.positions = captured.positions;
+  if (positions.length > 1) annotation.positions = positions;
   annotations.push(annotation);
   pendingTextSelection = null;
   hideSelectionColorMenu();

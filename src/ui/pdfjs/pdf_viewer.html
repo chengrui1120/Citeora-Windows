@@ -677,7 +677,8 @@
     }
     #selection-actions:not([hidden]) {
       display: flex; position: fixed; z-index: 80; align-items: center;
-      padding: 4px; max-width: calc(100vw - 22px); flex-wrap: wrap;
+      box-sizing: border-box; width: max-content; overflow: auto;
+      padding: 4px; flex-wrap: wrap;
       border: 1px solid var(--line); border-radius: 12px;
       box-shadow: 0 4px 16px rgba(0, 25, 64, .18);
     }

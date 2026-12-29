@@ -18,6 +18,17 @@ function documentBytes(){
   }
   const header=row(45,773,'Article title spanning both columns on this page of the journal')
   const streams=[left.map((v,i)=>v+right[i]).join(''),left.concat(right).join('')].map(s=>header+s)
+  // Like older typeset journals, draw the equations as graphics. Stagger
+  // the baseline slightly so a raw Y sort would read the suffix first.
+  const symbols=(x,y,count)=>Array.from({length:count},(_,i)=>{
+    const at=x+10*i
+    return at+' '+y+' m '+(at+6)+' '+(y+7)+' l '+at+' '+(y+7)+' m '+(at+6)+' '+y+' l S\n'
+  }).join('')
+  streams[1]+=row(43,552,'First part')+symbols(119,552,4)+row(161,552.2,'second part')+
+    '128 544 m 134 548 l 128 548 m 134 544 l S\n'+
+    symbols(43,534,5)+row(96,534,'middle section')+symbols(201,534,9)+
+    row(43,516,'Short.')+row(55,498,'Final sentence')+
+    [552,534,516,498].map(y=>row(305,y,'Adjacent column must stay clear')).join('')
   const objects=[
     '<< /Type /Catalog /Pages 2 0 R >>',
     '<< /Type /Pages /Count 2 /Kids [4 0 R 5 0 R] >>',
@@ -51,6 +62,40 @@ async function open(){
   frame=p.frames().find(f=>f.url().includes('pdf_viewer.html'))
   await frame.waitForFunction(()=>document.querySelector('.page-shell')?._citeoraTextModel?.chars.length>0)
 }
+async function checkMenu(){
+  await frame.locator('#selection-actions').waitFor({state:'visible'})
+  const clear=await frame.evaluate(async()=>{
+    await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))
+    const menu=document.querySelector('#selection-actions').getBoundingClientRect()
+    const boxes=Array.from(document.querySelectorAll('.selection-preview'),el=>el.getBoundingClientRect())
+    return menu.width>0&&menu.top>=0&&menu.bottom<=innerHeight&&menu.left>=0&&menu.right<=innerWidth&&
+      boxes.length>0&&boxes.every(r=>r.right<=menu.left||r.left>=menu.right||r.bottom<=menu.top||r.top>=menu.bottom)
+  })
+  assert.ok(clear,'toolbar must stay on screen and clear of the selected lines')
+}
+async function checkFormula(){
+  const capture=await select(2,'First part',2,'Final sentence',5)
+  assert.equal(capture.text,'rst part second part\nmiddle section\nShort.\nFinal')
+  assert.equal(capture.translation,capture.text)
+  assert.equal(capture.rects.length,5)
+  const [a,sub,b,c,d]=capture.rects
+  assert.ok(sub[0]>120&&sub[2]<140&&sub[3]<=a[1]+0.1&&sub[1]>=b[3]-0.1,'cover the lower limit only')
+  const counts=await frame.evaluate(()=>{
+    const captured=JSON.parse(window.captureCurrentSelection())
+    return ['textHighlight','underline','strikeout'].map(kind=>positionsForMark(captured,kind)[0].rects.length)
+  })
+  assert.deepEqual(counts,[5,4,4],'underline and strikeout must follow the text baseline only')
+  assert.ok(Math.abs(a[0]-57.4)<1&&a[2]>238,'first line includes the suffix but not the initial letters')
+  assert.ok(b[0]<45&&b[2]>285&&b[2]<296,'include inline drawings at both edges without crossing the gutter')
+  assert.ok(c[2]<90,'short line must not be extended to the column edge')
+  assert.ok(Math.abs(d[0]-55)<1&&Math.abs(d[2]-91)<1,'preserve the indent and partial end')
+  const reverse=await select(2,'Final sentence',5,'First part',2)
+  assert.deepEqual(reverse,capture)
+  const isolated=await select(2,'middle section',1,'middle section',9)
+  assert.equal(isolated.text,'iddle se')
+  assert.ok(isolated.rects.length===1&&isolated.rects[0][0]>102&&isolated.rects[0][2]<162)
+  return capture
+}
 async function checkGesture(){
   const box=await p.locator('#readers iframe').boundingBox()
   const point=async (key,offset)=>frame.evaluate(({key,offset})=>{
@@ -68,6 +113,7 @@ async function checkGesture(){
   const captured=await frame.evaluate(()=>JSON.parse(window.captureCurrentSelection()))
   assert.equal(captured.text,'2 text in the second column\nRight 3 text in the second column\nRight 4 text')
   assert.equal(await frame.locator('.selection-preview').count(),3)
+  await checkMenu()
   await frame.locator('#selection-actions [data-action="translate"]').click()
   assert.equal(await p.locator('#trText').inputValue(),captured.text)
   await p.keyboard.press('Escape')
@@ -111,6 +157,7 @@ async function run(){
   await open()
   await checkGesture()
   const first=await select(1,'Left 1',7,'Left 3',13)
+  await checkMenu()
   assert.ok(Math.abs(first.rects[0][2] - 287.8) < 0.6,'selected line should reach the last printed glyph')
   assert.ok(Math.abs(first.rects[2][2] - (43+13*7.2)) < 0.6,'partial last line should stop at the requested offset')
   assert.equal(first.text,'sample for the first column\nLeft 2 sample for the first column\nLeft 3 sample')
@@ -135,6 +182,7 @@ async function run(){
   assert.equal(again.text,first.text)
   assert.ok(again.rects.every((r,i)=>r.every((v,j)=>Math.abs(first.rects[i][j]-v)<1.5)))
   await frame.evaluate(()=>window.renderPage(2))
+  const formula=await checkFormula()
   const col=await select(2,'Right 2',2,'Right 4',9)
   assert.ok(col.rects.length===3&&col.rects.every(r=>r[0]>=304)&&!col.text.includes('Left'))
   await frame.evaluate(()=>window.createAnnotationFromSelection('#ff6600','strikeout'))
@@ -148,6 +196,7 @@ async function run(){
   await frame.evaluate(()=>window.renderPage(1))
   await frame.waitForFunction(()=>document.querySelectorAll('.page-shell[data-page="1"] .annotation.text-highlight').length===7)
   await frame.evaluate(()=>window.setViewMode('spread'))
+  assert.equal((await checkFormula()).text,formula.text)
   const spread=await select(1,'Left 2',7,'Left 4',13)
   assert.equal(spread.rects.length,3)
   assert.ok(spread.rects.every(r=>r[2]<296)&&!spread.text.includes('Right'))
@@ -161,6 +210,6 @@ async function run(){
   assert.equal(cross.text,'column\nArticle')
   await checkAuto()
   assert.deepEqual(errors,[])
-  console.log('PASS two-column selection, reverse drag, explicit column crossing, zoom, saved annotations, reload, manual and automatic translation')
+  console.log('PASS two-column selection, inline graphics, toolbar clearance, reverse drag, explicit column crossing, zoom, saved annotations, reload, manual and automatic translation')
 }
 run().catch(e=>{console.error(e);process.exitCode=1}).finally(async()=>{await app?.close()})

@@ -56,6 +56,8 @@ node test/huawei-smoke.cjs $program
 if($LASTEXITCODE){throw 'Huawei login mock smoke test failed'}
 node test/reader-smoke.cjs $program
 if($LASTEXITCODE){throw 'Reader sync failed'}
+node test/selection-smoke.cjs $program
+if($LASTEXITCODE){throw 'PDF selection and annotation test failed'}
 node test/dav-ui-smoke.cjs $program
 if($LASTEXITCODE){throw 'HarmonyOS WebDAV sync failed'}
 node test/copy-smoke.cjs $program
