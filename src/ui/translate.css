@@ -1,5 +1,15 @@
 .trForm .dialogBody { gap: 13px; }
-.trForm .dialogBody b { font-size: 14px; font-weight: 600; }
+.trForm .dialogBody > * { flex-shrink: 0; }
+.trForm .trToolbar { display: flex; gap: 12px; align-items: end; }
+.trForm .trToolbar button { min-height: 36px; }
+.trForm .hint, .trForm #trTestResult { overflow-wrap: anywhere; }
+.trForm #trTestResult { user-select: text; max-height: 6em; overflow: auto; }
+.trForm #trTestResult.hint { color: var(--green); }
+.trForm .trPdf .hint { margin-top: 3px; }
+.trForm .trPdf .grid { margin-top: 9px; }
+.trForm .trProbeHint, .trForm .trAlternatives + .hint { margin-top: -10px; }
+.trForm #trKey label:only-child { grid-column: 1 / -1; }
+.trForm.trConfig #formError:not(:empty) { position: sticky; bottom: -1px; padding: 5px; background: var(--panel); }
 .trForm .trLanguages { display: flex; gap: 13px; align-items: end; }
 .trForm .trLanguages label { flex: 1; }
 .trForm .trLanguages button { height: 36px; color: var(--accent); }

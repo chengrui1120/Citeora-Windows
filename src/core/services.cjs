@@ -5,7 +5,7 @@ const os=require('node:os')
 const fs=require('node:fs')
 const {createStorage}=require('./cloud-storage.cjs')
 const {syncLibrary}=require('./cloud-sync.cjs')
-const {translate,askAI}=require('./translation.cjs')
+const {askAI}=require('./translation.cjs')
 const {preferences,savePrefs,devicePreferences,saveDevicePrefs,isDevicePreference}=require('./preferences.cjs')
 
 function serviceActions(lib,safeStorage,pick,context={}) {
@@ -86,29 +86,23 @@ function serviceActions(lib,safeStorage,pick,context={}) {
       throw e
     }finally{busy.delete(name)}
   }
-  function integration(name){
-    const {secret,...info}=read(name)
-    if(name==='translation'){
-      const p=preferences(lib)
-      return {provider:'google',endpoint:'',model:'',...info,hasKey:!!secret,source:p.trSource||'auto',target:p.trTarget||'zh-CN'}
-    }
+  function aiStatus(){
+    const {secret,...info}=read('ai')
     return {endpoint:'https://api.openai.com/v1',model:'',...info,hasKey:!!secret}
   }
-  function setIntegration(name,c) {
-    const old=read(name)
-    const {provider='openai',endpoint='',model='',key='',forgetKey=false}=c
-    if(!['google','mymemory','deepl','openai','libre'].includes(provider))throw Error('无效的服务')
+  function checkEndpoint(endpoint) {
     if(endpoint) {
       let url
       try{url=new URL(endpoint)}catch{throw Error('服务地址无效')}
       if(url.username||url.password||url.search||url.hash||
         !(url.protocol==='https:'||url.protocol==='http:'&&['localhost','127.0.0.1','[::1]'].includes(url.hostname)))throw Error('请使用 HTTPS 服务地址，不要添加账号或查询参数')
     }
-    const secret=forgetKey?'':key?protect(key):old.endpoint===endpoint&&old.provider===provider?old.secret||'':''
-    lib.transaction(()=>{
-      if(name==='translation')savePrefs(lib,{trSource:c.source,trTarget:c.target})
-      save(name,{provider,endpoint,model,secret})
-    })
+  }
+  function aiSave({endpoint='',model='',key='',forgetKey=false}){
+    const old=read('ai')
+    checkEndpoint(endpoint)
+    const secret=forgetKey?'':key?protect(key):old.endpoint===endpoint&&old.provider==='openai'?old.secret||'':''
+    save('ai',{provider:'openai',endpoint,model,secret})
   }
   return {
     ...require('./harmony-source.cjs').folderActions({lib,read,save,busy,pick}),
@@ -200,16 +194,10 @@ function serviceActions(lib,safeStorage,pick,context={}) {
       return '外部目录设置已保存'
     },
     mirrorRun:()=>run('mirror'),
-    translationStatus:()=>integration('translation'),
-    translationSave:c=>setIntegration('translation',c),
-    translate:({text,source,target})=>{
-      const config=integration('translation')
-      return translate({...config,text,source,target,key:reveal(read('translation').secret)})
-    },
-    aiStatus:()=>integration('ai'),
-    aiSave:c=>setIntegration('ai',{...c,provider:'openai'}),
+    ...require('./translation-settings.cjs').translationSettings({lib,read,save,protect,reveal,checkEndpoint}),
+    aiStatus,aiSave,
     aiAsk:async({prompt,context,ids=[],mindMap=false})=>{
-      const config=integration('ai')
+      const config=aiStatus()
       const answer=await askAI({...config,prompt,context,mindMap:mindMap===true,key:reveal(read('ai').secret)})
       for(const id of ids){
         try{

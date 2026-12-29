@@ -29,20 +29,26 @@ const topics = [
   ['book-open', [
     '阅读 PDF 和添加批注',
     '选中文献，点击“阅读 PDF”。选中文字可高亮、加下划线或删除线。按 Ctrl+F 查找文字，按 Ctrl+Z 撤销批注。',
+    '阅读双栏论文时，在同一栏内拖动选择多行文字。批注、复制和翻译使用同一选区。遇到跨栏图表或文字错位，请先核对选区，必要时分段选择。',
     '阅读进度和批注自动保存在文库中。“另存 PDF”只复制原始文件。要保留批注和进度，请导出文库备份。'
   ], [
     'Read and annotate PDFs',
     'Select an item and click Read PDF. Select text to highlight, underline or strike it out. Press Ctrl+F to find text or Ctrl+Z to undo an annotation.',
+    'In a two-column paper, drag within a column to select several lines. Annotations, copying and translation use the same selection. Around wide figures or misaligned text, check the selection and work in shorter sections if needed.',
     'Your library saves your place and annotations automatically. Save PDF as copies only the original file. Export a library backup to keep your annotations and reading positions.'
   ]],
   ['languages', [
     '翻译和使用 AI 助手',
-    '在“设置 → 翻译服务”选择服务和目标语言。可在文献详情中翻译标题或摘要，也可以在 PDF 中选中文字再点“翻译”。',
+    '在“设置 → 翻译服务 → 翻译设置”选择默认服务和语言。密钥按服务分别加密保存在本机。“测试翻译”只发送示例文字。',
+    '可在文献详情中翻译标题或摘要，也可以在 PDF 中选中文字再点“翻译”。最多可设置两个备选服务，使用时在翻译窗口手动切换。',
+    '“自动翻译 PDF 选中文字”默认关闭。开启后，符合条件的选中文字会在等待时间结束后自动发给默认服务。阅读不宜外传的材料前，请先关闭此项。',
     '在“设置 → AI 助手”填写服务信息。选中文献后打开 AI 助手，选择要提供的材料，核对预览后再发送。',
     '翻译或提问会把所选内容发给相应的服务商，可能产生费用。请先确认可以分享这些内容。'
   ], [
     'Translate text and use the AI assistant',
-    'Choose a provider and target language in Settings → Translation service. Translate a title or abstract in item details, or select text in a PDF and click Translate.',
+    'In Settings → Translation service → Translation settings, choose the default service and languages. Keys are encrypted separately for each service on this computer. Test translation sends only sample text.',
+    'Translate a title or abstract in item details, or select text in a PDF and click Translate. You can set up to two alternatives and switch to them manually in the translation window.',
+    '“Automatically translate selected PDF text” is off by default. When enabled, Citeora sends matching selections to the default service after the delay. Turn it off before reading sensitive material.',
     'Set up a provider in Settings → AI assistant. Open the assistant for your selected items, choose the source material and review it before sending.',
     'Translating or asking a question sends the chosen content to your provider. Check that you can share it and review any fees first.'
   ]],

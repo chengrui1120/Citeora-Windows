@@ -752,7 +752,7 @@ function showSelectionActions(captured) {
   // Both endpoints invalidate this range. Reuse its final PDF geometry
   // for the immediate translation poll, without remeasuring the selection.
   if (translationRange && translationEnabled) translationRange.captured = captured;
-  var rect = selection.getRangeAt(0).getBoundingClientRect();
+  var rect = captured.headClientRect;
   if (!rect || rect.bottom <= 0 || rect.top >= window.innerHeight) return;
   quickActions.querySelectorAll('button').forEach(function (button) {
     var action = button.dataset.action;
@@ -844,9 +844,8 @@ quickActions.addEventListener('click', function (event) {
     copyRequest = captured.text;
     if (window.CiteoraAnnotations) notifyReaderEvent('selection');
   } else if (action === 'translate') {
-    var sel = window.getSelection();
     translationCopied = translationSuppressed = false;
-    translateRequest = translationText(String(sel));
+    translateRequest = translationText(captured.text);
     if (window.CiteoraAnnotations) notifyReaderEvent('selection');
   } else if (!annotationsReadOnly && action === 'note') {
     resetTranslationRange();
@@ -3095,42 +3094,24 @@ window.getSelectionText = function () {
     var elem = node && (node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement);
     return elem && pagesHost.contains(elem) && elem.closest('.text-layer');
   }
-  var raw = !selectionPointerActive && translationRange &&
-    pageTextNode(sel.anchorNode) && pageTextNode(sel.focusNode) ? String(sel) : '';
+  var captured = !selectionPointerActive && translationRange &&
+    pageTextNode(sel.anchorNode) && pageTextNode(sel.focusNode) ?
+      translationRange.captured || captureTextSelection() : null;
+  if (captured) translationRange.captured = captured;
+  var raw = captured ? captured.text : '';
   var text = translationText(raw);
   var truncated = raw.length > text.length;
-  if (!translationSnapshot && translationEnabled && !selectionPointerActive && !blocked &&
-      text.trim() && !truncated) {
-    translationSnapshot = translationAnchor(translationRange.captured || captureTextSelection());
+  if (!translationSnapshot && translationEnabled && !blocked && text.trim() && !truncated) {
+    translationSnapshot = translationAnchor(captured);
   }
-  // Anchor rect of the selection start so the native UI can float its
-  // action bar next to the highlighted text instead of screen edges.
-  var rect = null;
-  if (!selectionPointerActive && sel && sel.rangeCount > 0 && !sel.isCollapsed) {
-    var range = sel.getRangeAt(0);
-    var box = range.getBoundingClientRect();
-    if (box && (box.width > 0 || box.height > 0)) {
-      rect = { left: box.left, top: box.top, right: box.right, bottom: box.bottom };
-    } else if (range.getClientRects) {
-      var rects = range.getClientRects();
-      for (var rectIndex = 0; rectIndex < rects.length; rectIndex++) {
-        if (rects[rectIndex].width > 0 || rects[rectIndex].height > 0) {
-          rect = {
-            left: rects[rectIndex].left, top: rects[rectIndex].top,
-            right: rects[rectIndex].right, bottom: rects[rectIndex].bottom
-          };
-          break;
-        }
-      }
-    }
-  }
+  var rect = captured && captured.headClientRect;
   var copy = copyRequest;
   var translate = translationEnabled && !blocked && !selectionPointerActive &&
     translateRequest.length > 0 && translateRequest === text;
   var menu = quickActions.hidden ? null : quickActions.getBoundingClientRect();
   copyRequest = '';
   translateRequest = '';
-  return JSON.stringify({ text: text, page: currentPage, rect: rect, copy: copy, translate: translate,
+  return JSON.stringify({ text: text, page: captured ? captured.page : currentPage, rect: rect, copy: copy, translate: translate,
     anchorKey: translationSnapshot ? [translationSnapshot.captured.anchor, translationSnapshot.captured.head]
       .map(function (point) { return point.pageIndex + ':' + point.offset; }).sort().join('-') : '',
     selectionId: translationId, selectionPage: translationSnapshot ? translationSnapshot.page : currentPage,

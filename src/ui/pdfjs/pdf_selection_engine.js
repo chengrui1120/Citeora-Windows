@@ -1,8 +1,6 @@
 (function (global) {
   'use strict';
 
-  var EPSILON = 0.01;
-
   function clamp(value, min, max) {
     return Math.max(min, Math.min(max, value));
   }
@@ -103,117 +101,114 @@
   }
 
   function isSameVisualLine(line, rect) {
-    if (!line || !rect) return false;
-    var overlap = Math.max(0, Math.min(line.bottom, rect.bottom) - Math.max(line.top, rect.top));
-    var minimumHeight = Math.max(1, Math.min(line.typicalHeight, rect.height));
-    var centerDistance = Math.abs(line.centerY - rect.centerY);
-    if (overlap < minimumHeight * 0.25 && centerDistance > minimumHeight * 0.48) {
-      return false;
-    }
-    var horizontalGap = rect.left - line.right;
-    var segmentThreshold = Math.max(42, Math.max(line.typicalHeight, rect.height) * 3.2);
-    if (horizontalGap > segmentThreshold) return false;
-    if (rect.right < line.left - segmentThreshold) return false;
-    return true;
+    var height = Math.max(1, line.typicalHeight, rect.height);
+    var overlap = Math.min(line.bottom, rect.bottom) - Math.max(line.top, rect.top);
+    if (overlap < Math.min(line.typicalHeight, rect.height) * 0.35 ||
+        Math.abs(line.centerY - rect.centerY) > height * 0.55) return false;
+    // Synthetic whitespace can be as wide as a column gutter. Measure gaps
+    // between visible glyphs in ems, independent of zoom or screen DPI.
+    return Math.max(rect.left - line.right, line.left - rect.right) < height * 0.82;
   }
 
-  function addCharToLine(line, character) {
-    line.chars.push(character);
-    var rect = character.rawRect;
-    line.left = Math.min(line.left, rect.left);
-    line.top = Math.min(line.top, rect.top);
-    line.right = Math.max(line.right, rect.right);
-    line.bottom = Math.max(line.bottom, rect.bottom);
-    line.centerY = median(line.chars.filter(function (item) {
-      return !item.ignorable && item.rawRect.height > EPSILON;
-    }).map(function (item) { return item.rawRect.centerY; }));
-    if (!line.centerY) line.centerY = (line.top + line.bottom) / 2;
-    line.typicalHeight = median(line.chars.filter(function (item) {
-      return !item.ignorable && item.rawRect.height > EPSILON;
-    }).map(function (item) { return item.rawRect.height; }));
-    if (!line.typicalHeight) line.typicalHeight = Math.max(1, line.bottom - line.top);
+  function isVisibleCharacter(ch) {
+    return ch && !ch.ignorable && ch.rawRect && ch.rawRect.height >= 1 && ch.rawRect.width >= 0.1;
   }
 
-  function isVisibleCharacter(character) {
-    return character && !character.ignorable && character.rawRect &&
-      character.rawRect.height >= 1 && character.rawRect.width >= 0.1;
-  }
-
-  function buildLines(chars, shellHeight) {
-    var lines = [];
-    var current = null;
-    chars.forEach(function (character) {
-      var rect = character.rawRect;
-      /* PDF generators commonly emit a list marker (for example, "•") as a
-         separate text item with hasEOL=true, even though the following text is
-         on exactly the same visual line.  Treat hasEOL as a hint instead of an
-         unconditional break.  This mirrors Zotero Reader's character geometry
-         model and keeps the marker and its paragraph in one inline rectangle. */
-      /* A following text item may begin with a synthetic/zero-width space.
-         Keep that space attached provisionally and decide the visual line when
-         the first visible character arrives; otherwise an unreliable space
-         rectangle can separate the bullet from its body again. */
-      var defersForcedLineDecision = current && current.forceClosed && character.ignorable;
-      var continuesForcedLine = current && current.forceClosed &&
-        !character.ignorable && isSameVisualLine(current, rect);
-      if (continuesForcedLine) current.forceClosed = false;
-      if (!current || (current.forceClosed && !continuesForcedLine && !defersForcedLineDecision) ||
-          (!character.ignorable && !isSameVisualLine(current, rect))) {
-        current = {
-          id: lines.length,
-          chars: [],
-          left: rect.left,
-          top: rect.top,
-          right: rect.right,
-          bottom: rect.bottom,
-          centerY: rect.centerY,
-          typicalHeight: Math.max(1, rect.height),
-          forceClosed: false
-        };
-        lines.push(current);
+  function buildLines(chars) {
+    var lines = [], line = null;
+    chars.forEach(function (ch, index) {
+      var r = ch.rawRect, visible = isVisibleCharacter(ch);
+      if (!line || (visible && line.count && !isSameVisualLine(line, r))) {
+        line = { id: lines.length, start: index, chars: [], count: 0 };
+        lines.push(line);
       }
-      character.lineId = current.id;
-      addCharToLine(current, character);
-      if (character.forceLineBreakAfter) current.forceClosed = true;
+      ch.lineId = line.id;
+      line.chars.push(ch);
+      if (!visible) return;
+      if (!line.count) {
+        line.left = r.left;
+        line.right = r.right;
+        line.top = r.top;
+        line.bottom = r.bottom;
+        line.centerY = r.centerY;
+        line.typicalHeight = r.height;
+      } else {
+        line.left = Math.min(line.left, r.left);
+        line.right = Math.max(line.right, r.right);
+        line.top = Math.min(line.top, r.top);
+        line.bottom = Math.max(line.bottom, r.bottom);
+        // Keep a running baseline instead of sorting a whole row per glyph.
+        line.centerY += (r.centerY - line.centerY) / (line.count + 1);
+        line.typicalHeight += (r.height - line.typicalHeight) / (line.count + 1);
+      }
+      line.count++;
     });
-
     lines.forEach(function (line) {
-      var visible = line.chars.filter(isVisibleCharacter);
-      if (!visible.length) visible = line.chars;
-      var maxHeight = Math.max.apply(null, visible.map(function (item) {
-        return Math.max(1, item.rawRect.height);
-      }));
-      var tallest = visible.filter(function (item) {
-        return item.rawRect.height >= maxHeight - 0.75;
-      });
-      line.centerY = median(tallest.map(function (item) { return item.rawRect.centerY; }));
-      line.height = maxHeight;
-      line.visualTop = line.centerY - maxHeight / 2;
-      line.visualBottom = line.centerY + maxHeight / 2;
-    });
-
-    lines.forEach(function (line) {
-      /* Keep the full height of the largest visible glyph on this visual line.
-         The previous midpoint clipping against neighbouring lines shortened
-         mixed-font rows and shifted their highlight boxes away from the text. */
-      line.visualTop = clamp(line.centerY - line.height / 2, 0,
-        Math.max(0, shellHeight - line.height));
-      line.visualBottom = line.visualTop + line.height;
-      line.chars.forEach(function (character) {
-        var width = character.rawRect.width;
-        if (width < EPSILON) width = Math.max(0.5, line.height * 0.18);
-        var right = character.rawRect.right;
-        if (right - character.rawRect.left < EPSILON) right = character.rawRect.left + width;
-        character.inlineRect = {
-          left: character.rawRect.left,
-          top: line.visualTop,
-          right: right,
-          bottom: line.visualBottom
-        };
-      });
-      if (line.chars.length) line.chars[line.chars.length - 1].lineBreakAfter = true;
+      line.chars[line.chars.length - 1].lineBreakAfter = true;
     });
     return lines;
+  }
+
+  // Some journal PDFs paint L1 R1 L2 R2. A DOM Range from L1 to L2 then
+  // includes R1. Only change order where repeated rows establish a gutter.
+  function columnOrder(lines, width) {
+    if (lines.length < 4 || !width) return null;
+    var sorted = lines.filter(function (l) { return l.count; })
+      .sort(function (a, b) { return a.centerY - b.centerY || a.left - b.left; });
+    var cuts = [];
+    for (var i = 1; i < sorted.length; i++) {
+      var a = sorted[i - 1], b = sorted[i];
+      var left = a.left < b.left ? a : b, right = left === a ? b : a;
+      var em = Math.max(left.typicalHeight, right.typicalHeight);
+      if (Math.abs(a.centerY - b.centerY) > em * 0.85 ||
+          right.left - left.right < em * 0.8 || right.left < width * 0.32 ||
+          right.left > width * 0.73 || left.right - left.left < width * 0.08 ||
+          right.right - right.left < width * 0.08) continue;
+      cuts.push(right.left - em * 0.4);
+    }
+    if (cuts.length < 2) return null;
+    var cut = median(cuts), order = lines.slice(), changed = false;
+    var band = [];
+    function finishBand() {
+      if (band.length >= 4) {
+        var first = band.filter(function (line) { return line.right <= cut; });
+        var second = band.filter(function (line) { return line.left >= cut; });
+        if (first.length >= 2 && second.length >= 2 &&
+            first[0].top < second[second.length - 1].bottom && second[0].top < first[first.length - 1].bottom) {
+          // Replace only slots in this band, keeping full-width headings,
+          // search offsets and synced annotation anchors in their original order.
+          var slots = band.map(function (line) { return line.id; }).sort(function (a,b) { return a-b; });
+          first.concat(second).forEach(function (line, index) {
+            if (slots[index] !== line.id) changed = true;
+            order[slots[index]] = line;
+          });
+        }
+      }
+      band = [];
+    }
+    sorted.forEach(function (line) {
+      if (line.left < cut && line.right > cut) finishBand();
+      else band.push(line);
+    });
+    finishBand();
+    if (!changed) return null;
+    var result = [];
+    order.forEach(function (line) {
+      line.readStart = result.length;
+      line.chars.forEach(function (ch) { result.push(ch); });
+    });
+    return result;
+  }
+
+  function readingOffset(model, node, offset, mapped, start) {
+    if (!model.reading) return mapped;
+    // The end of a span and the beginning of the next share a numeric
+    // offset but can lie in different columns. Use the actual endpoint node.
+    var previous = node.nodeType === Node.TEXT_NODE ? offset === node.length : !start;
+    var ch = model.chars[previous ? mapped - 1 : mapped];
+    if (!ch) return mapped;
+    var line = model.lines[ch.lineId];
+    return line.readStart + mapped - line.start;
   }
 
   function buildPageModel(shell, pageIndex, viewport, textContent, textDivs) {
@@ -227,9 +222,27 @@
       ? textDivs
       : Array.from(shell.querySelectorAll('.text-layer span'));
 
+    // PDF.js scales spans using canvas font metrics. Chromium may resolve a
+    // different fallback font for the absolutely positioned DOM text. Align
+    // the hit targets themselves to PDF advances before measuring selections.
+    // Batch reads and writes to avoid a layout pass per span.
+    var adjustments = [];
+    divs.forEach(function (div, index) {
+      var item = items[index];
+      if (!div || !item || !item.str || !item.str.trim() || item.str !== div.textContent ||
+          item.dir === 'ttb' || /rotate|matrix/.test(div.style.transform)) return;
+      var width = div.getBoundingClientRect().width;
+      var expected = item.width * viewport.scale;
+      if (!(width > 0 && expected > 0) || Math.abs(width - expected) < 0.1) return;
+      var ratio = expected / width;
+      if (ratio > 0.25 && ratio < 4) adjustments.push([div, ratio]);
+    });
+    adjustments.forEach(function (change) {
+      change[0].style.transform += ' scaleX(' + change[1] + ')';
+    });
+
     divs.forEach(function (textDiv, divIndex) {
       if (!textDiv || textDiv.classList.contains('markedContent')) return;
-      var divStart = chars.length;
       var textItem = items[divIndex] || null;
       var itemHeight = textItem && Number(textItem.height) > 0
         ? Math.abs(Number(textItem.height) * Number(viewport.scale || 1))
@@ -260,7 +273,6 @@
             domEnd: end,
             rawRect: measured,
             ignorable: /\s/.test(value),
-            forceLineBreakAfter: false,
             lineBreakAfter: false,
             lineId: -1
           });
@@ -270,15 +282,9 @@
         }
         nodeMaps.set(node, { start: nodeStart, end: chars.length, boundaries: boundaries });
       });
-      if (chars.length > divStart && textItem && textItem.hasEOL) {
-        chars[chars.length - 1].forceLineBreakAfter = true;
-      }
     });
 
-    var lines = buildLines(chars, shellRect.height);
-    chars.forEach(function (character) {
-      character.pdfRect = localRectToPdf(character.inlineRect, viewport);
-    });
+    var lines = buildLines(chars);
     var model = {
       pageIndex: pageIndex,
       pageNumber: pageIndex + 1,
@@ -287,6 +293,7 @@
       viewport: viewport,
       chars: chars,
       lines: lines,
+      reading: columnOrder(lines, shellRect.width),
       nodeMaps: nodeMaps
     };
     shell._citeoraTextModel = model;
@@ -348,13 +355,16 @@
     return null;
   }
 
-  function textFromChars(chars) {
-    var text = '';
-    chars.forEach(function (character, index) {
-      text += character.c;
-      if (character.lineBreakAfter && index + 1 < chars.length && !/\s$/.test(text)) text += '\n';
-    });
-    return text.trim();
+  function textFromChars(chars, from, to) {
+    var line = '', rows = [];
+    for (var i = from; i < to; i++) {
+      line += chars[i].c;
+      if (chars[i].lineBreakAfter || i + 1 === to) {
+        rows.push(line.trimEnd());
+        line = '';
+      }
+    }
+    return rows.join('\n').trim();
   }
 
   function rectsFromChars(chars, from, to) {
@@ -369,7 +379,7 @@
         rect = null;
       }
       if (!isVisibleCharacter(character)) continue;
-      var bounds = character.inlineRect;
+      var bounds = character.rawRect;
       if (!rect) {
         rect = { lineId: character.lineId, left: bounds.left, top: bounds.top,
           right: bounds.right, bottom: bounds.bottom };
@@ -388,7 +398,8 @@
     var from = clamp(Math.min(start, end), 0, model.chars.length);
     var to = clamp(Math.max(start, end), 0, model.chars.length);
     if (from === to) return null;
-    var rects = rectsFromChars(model.chars, from, to);
+    var chars = model.reading || model.chars;
+    var rects = rectsFromChars(chars, from, to);
     if (!rects.length) return null;
     if (previewOnly) return { page: model.pageNumber, rects: rects };
     return {
@@ -396,7 +407,7 @@
       pageIndex: model.pageIndex,
       anchorOffset: start,
       headOffset: end,
-      text: textFromChars(model.chars.slice(from, to)),
+      text: textFromChars(chars, from, to),
       rects: rects,
       position: { pageIndex: model.pageIndex,
         rects: rects.map(function (rect) { return localRectToPdf(rect, model.viewport); }) }
@@ -419,9 +430,13 @@
 
     var anchor = { pageIndex: anchorModel.pageIndex, offset: anchorOffset };
     var head = { pageIndex: focusModel.pageIndex, offset: focusOffset };
-    var first = anchor.pageIndex < head.pageIndex ||
-      (anchor.pageIndex === head.pageIndex && anchor.offset <= head.offset) ? anchor : head;
-    var last = first === anchor ? head : anchor;
+    var a = { pageIndex: anchor.pageIndex, offset: readingOffset(anchorModel, selection.anchorNode,
+      selection.anchorOffset, anchorOffset, anchorIsStart) };
+    var b = { pageIndex: head.pageIndex, offset: readingOffset(focusModel, selection.focusNode,
+      selection.focusOffset, focusOffset, !anchorIsStart) };
+    anchorIsStart = a.pageIndex < b.pageIndex || (a.pageIndex === b.pageIndex && a.offset <= b.offset);
+    var first = anchorIsStart ? a : b, last = anchorIsStart ? b : a;
+    var reordered = false;
     var ranges = [];
     for (var pageIndex = first.pageIndex; pageIndex <= last.pageIndex; pageIndex++) {
       var shell = pageIndex === anchorModel.pageIndex ? anchorModel.shell :
@@ -431,17 +446,18 @@
       if (!model) return null;
       var start = pageIndex === first.pageIndex ? first.offset : 0;
       var end = pageIndex === last.pageIndex ? last.offset : model.chars.length;
+      if (model.reading) reordered = true;
       var result = rangeForModel(model, start, end, previewOnly);
       if (result) ranges.push(result);
     }
     if (!ranges.length) return null;
     if (previewOnly) return { ranges: ranges };
     var text = ranges.map(function (range) { return range.text; }).join('\n');
-    var nativeText = selection.toString();
+    var nativeText = reordered ? '' : selection.toString();
     /* PDF.js can expose ligatures and synthetic spaces differently in the DOM
        selection and text-content model. Geometry is still valid in that case;
        rejecting the whole capture made selected characters appear unpainted. */
-    if (normalizeText(nativeText) !== normalizeText(text) && nativeText.trim().length > 0) {
+    if (nativeText.trim() && normalizeText(nativeText) !== normalizeText(text)) {
       text = nativeText.trim();
     }
     var headRange = anchorIsStart ? ranges[ranges.length - 1] : ranges[0];
@@ -558,20 +574,7 @@
       var startCharIdx = charMap[foundAt];
       var endCharIdx = charMap[foundAt + lowerQuery.length - 1];
       if (startCharIdx === undefined || endCharIdx === undefined) break;
-      var startRect = model.chars[startCharIdx].rawRect;
-      var endRect = model.chars[endCharIdx].rawRect;
-      var rects = [];
-      var currentLineTop = startRect.top;
-      var lineStart = startCharIdx;
-      for (var ci = startCharIdx; ci <= endCharIdx; ci++) {
-        var charRect = model.chars[ci].rawRect;
-        if (Math.abs(charRect.top - currentLineTop) > charRect.height * 0.5 && ci > lineStart) {
-          rects.push(buildMatchRect(model, lineStart, ci - 1));
-          lineStart = ci;
-          currentLineTop = charRect.top;
-        }
-      }
-      rects.push(buildMatchRect(model, lineStart, endCharIdx));
+      var rects = rectsFromChars(model.chars, startCharIdx, endCharIdx + 1);
       matches.push({
         charStart: startCharIdx,
         charEnd: endCharIdx,
@@ -580,18 +583,6 @@
       searchFrom = foundAt + lowerQuery.length;
     }
     return matches;
-  }
-
-  function buildMatchRect(model, startIdx, endIdx) {
-    var minLeft = Infinity, minTop = Infinity, maxRight = -Infinity, maxBottom = -Infinity;
-    for (var i = startIdx; i <= endIdx; i++) {
-      var r = model.chars[i].rawRect;
-      if (r.left < minLeft) minLeft = r.left;
-      if (r.top < minTop) minTop = r.top;
-      if (r.right > maxRight) maxRight = r.right;
-      if (r.bottom > maxBottom) maxBottom = r.bottom;
-    }
-    return { left: minLeft, top: minTop, right: maxRight, bottom: maxBottom };
   }
 
   global.CiteoraPdfSelection = {

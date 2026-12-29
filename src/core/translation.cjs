@@ -1,12 +1,21 @@
 'use strict'
 
+const { freeBytes, freeSegment } = require('./translation-free.cjs')
+const { keyedBytes, keyedSegment } = require('./translation-keyed.cjs')
+
 const DEFAULTS = {
   deepl: 'https://api-free.deepl.com/v2/translate',
+  deeplpro: 'https://api.deepl.com/v2/translate',
+  niutranspro: 'https://api.niutrans.com/NiuTransServer/translation',
   openai: 'https://api.openai.com/v1',
   libre: 'https://libretranslate.com/translate'
 }
-const CHUNK_BYTES = { google: 1800, mymemory: 480, deepl: 12000, openai: 6000, libre: 3500 }
+const CHUNK_BYTES = { google: 1800, mymemory: 480, openai: 6000, libre: 3500, ...freeBytes, ...keyedBytes }
 const MAX_OUTPUT = 2 * 1024 * 1024
+
+function supportsProvider(id) {
+  return typeof id === 'string' && Object.hasOwn(CHUNK_BYTES, id)
+}
 
 class ServiceError extends Error {}
 function ensure(value, message) {
@@ -24,7 +33,7 @@ function endpointFor(provider, address) {
   if (provider === 'openai') {
     const base = url.pathname.replace(/\/+$/, '')
     url.pathname = base.endsWith('/chat/completions') ? base : base + '/chat/completions'
-  } else if (url.pathname === '/') {
+  } else if (url.pathname === '/' && Object.hasOwn(DEFAULTS, provider)) {
     url.pathname = new URL(DEFAULTS[provider]).pathname
   }
   return url
@@ -40,8 +49,9 @@ function checkLanguage(input, isSource = false) {
 function mapLanguage(lang, provider, source) {
   if (lang === 'auto') return lang
   const main = lang.split('-')[0]
-  const traditional = ['zh-TW', 'zh-Hant', 'zh-HK'].includes(lang)
-  if (provider === 'deepl') {
+  const traditional = ['zh-TW', 'zh-Hant', 'zh-HK', 'zh-MO'].includes(lang)
+  if (provider === 'deepl' || provider === 'deeplpro') {
+    if (main === 'no') return 'NB'
     if (source) return main.toUpperCase()
     if (main === 'zh') return traditional ? 'ZH-HANT' : 'ZH-HANS'
     if (main === 'en') return lang === 'en-GB' ? 'EN-GB' : 'EN-US'
@@ -49,7 +59,7 @@ function mapLanguage(lang, provider, source) {
     return main.toUpperCase()
   }
   if (provider === 'libre') return traditional ? 'zt' : main
-  if (provider === 'google' && main === 'pt') return 'pt'
+  if (provider === 'google' && (main === 'pt' || main === 'en')) return main
   return lang
 }
 
@@ -85,15 +95,18 @@ function statusError(code) {
 }
 
 // Never include provider response bodies, source text, endpoints or credentials in errors.
-async function jsonRequest(url, { payload, auth, timeout = 25000 } = {}) {
+async function jsonRequest(url, { payload, auth, timeout = 25000, headers: extra, body, raw = false } = {}) {
   const signal = AbortSignal.timeout(timeout)
   try {
-    const headers = { Accept: 'application/json' }
+    const headers = { Accept: 'application/json', ...extra }
     if (auth) headers.Authorization = auth
-    if (payload) headers['Content-Type'] = 'application/json'
+    if (payload !== undefined) {
+      headers['Content-Type'] = 'application/json'
+      body = JSON.stringify(payload)
+    }
     const response = await fetch(url.href, {
-      method: payload ? 'POST' : 'GET', signal, redirect: 'manual', credentials: 'omit',
-      headers, body: payload ? JSON.stringify(payload) : undefined
+      method: body !== undefined ? 'POST' : 'GET', signal, redirect: 'manual', credentials: 'omit',
+      headers, body
     })
     if (!response.ok || Number(response.headers.get('content-length')) > MAX_OUTPUT) {
       await response.body?.cancel()
@@ -107,7 +120,9 @@ async function jsonRequest(url, { payload, auth, timeout = 25000 } = {}) {
       ensure(length <= MAX_OUTPUT, '服务返回的内容过大')
       parts.push(chunk)
     }
-    try { return JSON.parse(Buffer.concat(parts, length).toString('utf8')) }
+    const result = Buffer.concat(parts, length).toString('utf8')
+    if (raw) return result
+    try { return JSON.parse(result) }
     catch { throw new ServiceError('服务返回格式错误，请检查服务地址') }
   } catch (error) {
     if (error instanceof ServiceError) throw error
@@ -149,8 +164,12 @@ function decodeEntities(value) {
   })
 }
 
+const helpers = { jsonRequest, ensure, nonempty, ServiceError, endpointFor, decodeEntities }
+
 async function segment(config, text) {
   const { provider, source, target, key, endpoint } = config
+  if (Object.hasOwn(freeBytes, provider)) return freeSegment(config, text, helpers)
+  if (Object.hasOwn(keyedBytes, provider)) return keyedSegment(config, text, helpers)
   if (provider === 'google') {
     const url = new URL('https://translate.googleapis.com/translate_a/single')
     url.search = new URLSearchParams({ client: 'gtx', sl: source, tl: target, dt: 't', q: text })
@@ -174,13 +193,6 @@ async function segment(config, text) {
     return completion(config, instructions, text)
   }
   const url = endpointFor(provider, endpoint)
-  if (provider === 'deepl') {
-    ensure(key?.trim(), '请先配置 DeepL 密钥')
-    const payload = { text: [text], target_lang: target }
-    if (source !== 'auto') payload.source_lang = source
-    const data = await jsonRequest(url, { auth: 'DeepL-Auth-Key ' + key.trim(), payload })
-    return nonempty(data?.translations?.[0]?.text)
-  }
   const payload = { q: text, source, target, format: 'text' }
   if (key?.trim()) payload.api_key = key.trim()
   const data = await jsonRequest(url, { payload })
@@ -189,7 +201,7 @@ async function segment(config, text) {
 
 async function translate(options = {}) {
   const { provider, text, source = 'auto', target = 'zh-CN' } = options
-  ensure(Object.hasOwn(CHUNK_BYTES, provider), '请选择翻译服务')
+  ensure(supportsProvider(provider), '请选择翻译服务')
   ensure(typeof text === 'string' && text.trim(), '请先选择或输入需要翻译的文字')
   ensure(text.length <= 40000 && Array.from(text).length <= 20000, '单次翻译最多 20000 个字符')
   const from = checkLanguage(source, true), to = checkLanguage(target)
@@ -197,6 +209,7 @@ async function translate(options = {}) {
   if (from === to) return text
   const config = { ...options, source: mapLanguage(from, provider, true), target: mapLanguage(to, provider, false) }
   const output = []
+  let outputBytes = 0
   const deadline = Date.now() + 300000
   for (const part of chunks(text, CHUNK_BYTES[provider])) {
     ensure(Date.now() <= deadline, '分段翻译用时过长，请缩短文本后重试')
@@ -207,6 +220,8 @@ async function translate(options = {}) {
     const before = part.length - part.trimStart().length
     const after = part.trimEnd().length
     const result = await segment(config, part.trim())
+    outputBytes += Buffer.byteLength(result)
+    ensure(outputBytes <= MAX_OUTPUT, '服务返回的内容过大')
     output.push(part.slice(0, before), result, part.slice(after))
   }
   return output.join('')
@@ -225,4 +240,4 @@ async function askAI(options = {}) {
     JSON.stringify({ question: prompt.trim(), document: context }))
 }
 
-module.exports = { translate, askAI }
+module.exports = { translate, askAI, supportsProvider }

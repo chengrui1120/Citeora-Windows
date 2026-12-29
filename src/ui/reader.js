@@ -1,5 +1,16 @@
-import { errorText } from './common.js';
-import { translateDialog } from './translate.js';
+import { call, errorText } from './common.js';
+import { translateDialog, providerName } from './translate.js';
+
+const words = new Intl.Segmenter(undefined, {granularity:'word'});
+function isSingleWord(text) {
+  let found = false;
+  for (const part of words.segment(text)) {
+    if (!part.isWordLike) continue;
+    if (found) return false;
+    found = true;
+  }
+  return found;
+}
 
 // The original Citeora viewer and PDF.js live together in a local frame. Only
 // this adapter knows about Windows controls, the library and the IPC callbacks.
@@ -87,6 +98,16 @@ function makeReader(title) {
         ${button('nextHit', 'ChevronDown', '下一个匹配项 (Enter)')}
         ${button('hideFind', 'X', '关闭搜索 (Esc)')}
       </div>
+      <aside class="cr-translation" hidden>
+        <div class="between">
+          <strong></strong>
+          <div class="flex">
+            ${button('copyTranslation', 'Copy', '复制译文')}
+            ${button('hideTranslation', 'X', '关闭')}
+          </div>
+        </div>
+        <div class="cr-result" role="status" dir="auto"></div>
+      </aside>
       <div class="cr-progress" role="status">正在加载 PDF…</div>
     </div>`;
   for (const el of node.querySelectorAll('button[data-icon]')) {
@@ -107,6 +128,8 @@ export function mountReader(host, item, {load, save, notify, close, openUrl, una
   const page = get('.cr-page'), total = get('.cr-total'), zoom = get('.cr-zoom');
   const color = get('.cr-color'), theme = get('.cr-theme'), progress = get('.cr-progress');
   const search = get('.cr-search'), query = get('[type="search"]'), hits = get('.cr-hits');
+  const translation = get('.cr-translation'), result = get('.cr-result');
+  let translationTimer, translationEpoch = 0, lastSelection = -1;
   const frame = document.createElement('iframe');
   frame.title = item.title || 'PDF 阅读器';
   frame.src = new URL('./pdfjs/pdf_viewer.html', import.meta.url).href;
@@ -193,6 +216,7 @@ export function mountReader(host, item, {load, save, notify, close, openUrl, una
   function dispose() {
     if (stopped) return writing;
     stopped = true;
+    dismissTranslation();
     clearInterval(poll);
     clearTimeout(searchTimer);
     controller.abort();
@@ -251,6 +275,11 @@ export function mountReader(host, item, {load, save, notify, close, openUrl, una
   function act(action) {
     if (action === 'close') return close();
     if (!ready || stopped) return;
+    if (action === 'hideTranslation') return dismissTranslation();
+    if (action === 'copyTranslation') {
+      return call('copy', result.textContent).then(() => notify('已复制')).catch(e => notify(errorText(e)));
+    }
+    dismissTranslation();
     const s = state();
     viewer.finishReaderEditor();
     switch (action) {
@@ -287,7 +316,8 @@ export function mountReader(host, item, {load, save, notify, close, openUrl, una
     let action;
     if (e.ctrlKey || e.metaKey) {
       action = {f:'find', '+':'in', '=':'in', '-':'out', '0':'width'}[key];
-    } else if (key === 'escape' && !search.hidden) action = 'hideFind';
+    } else if (key === 'escape' && !translation.hidden) action = 'hideTranslation';
+    else if (key === 'escape' && !search.hidden) action = 'hideFind';
     else if (!e.altKey && !e.repeat && !e.target.closest('input, select, textarea, [contenteditable="true"]')) {
       action = tools.find(([, , , letter]) => letter.toLowerCase() === key)?.[0];
     }
@@ -299,16 +329,59 @@ export function mountReader(host, item, {load, save, notify, close, openUrl, una
   }
 
   function translateSelection(selection) {
-    // The ArkUI bridge limits its payload to 3000 characters. Retrieve the
-    // original selection in this same-origin frame so no text is silently cut.
-    const text = selection.truncated ? String(viewer.getSelection()) : selection.text;
+    dismissTranslation();
+    // Use the same reading order as the painted selection, even for long
+    // quotations that exceed the viewer's 3000-character event payload.
+    const text = selection.truncated ? JSON.parse(viewer.captureCurrentSelection())?.text : selection.text;
     translateDialog(text || '', 'PDF · 第 ' + selection.page + ' 页').catch(error => notify(errorText(error)));
+  }
+
+  function dismissTranslation() {
+    clearTimeout(translationTimer);
+    translationEpoch++;
+    translation.hidden = true;
+    result.textContent = '';
+  }
+
+  async function scheduleTranslation(selection) {
+    if (lastSelection === selection.selectionId) return;
+    lastSelection = selection.selectionId;
+    dismissTranslation();
+    const text = selection.text.trim();
+    if (!text || selection.truncated || selection.suppress || selection.blocked || selection.pointerActive) return;
+    const epoch = translationEpoch;
+    const config = await call('translationStatus');
+    if (epoch !== translationEpoch || !config.pdfAuto || Array.from(text).length < config.pdfMin ||
+        (!config.pdfWords && isSingleWord(text))) return;
+    translationTimer = setTimeout(async () => {
+      if (stopped || epoch !== translationEpoch || !root.getClientRects().length || document.hidden ||
+          document.querySelector('dialog[open]') || selected !== 'select') return;
+      const now = JSON.parse(viewer.getSelectionText());
+      if (now.selectionId !== selection.selectionId || now.suppress || now.blocked ||
+          now.pointerActive || !now.menuRect || now.text !== selection.text) return;
+      const {provider, source, target} = config;
+      translation.querySelector('strong').textContent = providerName(provider);
+      translation.classList.toggle('cr-left', now.rect?.left > frame.clientWidth / 2);
+      translation.hidden = false;
+      cmd('copyTranslation').disabled = true;
+      result.textContent = document.documentElement.lang === 'en' ? 'Translating…' : '正在翻译…';
+      try {
+        const output = await call('translate', {provider, source, target, text, automatic:true});
+        if (epoch !== translationEpoch) return;
+        result.textContent = output;
+        cmd('copyTranslation').disabled = false;
+      } catch (error) {
+        if (epoch === translationEpoch) result.textContent = errorText(error);
+      }
+    }, config.pdfDelay);
   }
 
   function readerEvent(id, kind) {
     if (kind === 'selection') {
       const selection = JSON.parse(viewer.getSelectionText());
       if (selection.translate) translateSelection(selection);
+      else if (selection.copy) dismissTranslation();
+      else scheduleTranslation(selection).catch(e => notify(errorText(e)));
       const text = selection.copy;
       if (text) navigator.clipboard.writeText(text).catch(() => notify('无法复制，请使用 Ctrl+C'));
     } else {
@@ -394,6 +467,9 @@ export function mountReader(host, item, {load, save, notify, close, openUrl, una
       root.querySelectorAll('button,input,select').forEach(el => el.disabled = false);
       progress.hidden = true;
       viewer.document.addEventListener('keydown', keydown, {...events, capture:true});
+      for (const name of ['pointerdown', 'selectionchange', 'copy']) {
+        viewer.document.addEventListener(name, dismissTranslation, {...events, capture:true});
+      }
       document.addEventListener('keydown', keydown, {...events, capture:true});
       viewer.document.addEventListener('wheel', e => {
         if (e.ctrlKey) { e.preventDefault(); act(e.deltaY < 0 ? 'in' : 'out'); }

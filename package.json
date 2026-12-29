@@ -1,6 +1,6 @@
 {
   "name": "citeora-windows",
-  "version": "2.5.2",
+  "version": "2.5.3",
   "productName": "Citeora",
   "description": "Citeora Windows 学术文献管理器",
   "author": "周成瑞",
@@ -16,6 +16,8 @@
     "predist": "node node_modules/electron/install.js && node build/notices.cjs",
     "smoke": "node test/smoke.cjs",
     "test:reader-sync": "node test/reader-smoke.cjs",
+    "test:selection": "node test/selection-smoke.cjs",
+    "test:translation": "node test/translation-ui-smoke.cjs",
     "test:huawei": "node test/huawei-smoke.cjs",
     "test:services": "node test/services-smoke.cjs",
     "test:copy": "node test/copy-smoke.cjs",

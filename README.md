@@ -1,6 +1,6 @@
 # Citeora for Windows
 
-**2.5.2 · Windows x64**
+**2.5.3 · Windows x64**
 
 Citeora 是一款以本地文库为中心的学术文献管理器。你可以把 PDF 和书目文件拖入文库，按分类和标签整理，在阅读时做批注、记笔记，再按需要导出引用或备份整库。文献、附件和阅读记录保存在本机，跨设备同步可按需开启。
 
@@ -13,18 +13,20 @@ Citeora 是一款以本地文库为中心的学术文献管理器。你可以把
 | 场景 | 支持的操作 |
 | --- | --- |
 | 建立文库 | 导入 PDF、BibTeX、RIS、CSL JSON、EndNote XML 和 Zotero RDF。按 DOI、arXiv 编号或标题补全文献信息 |
-| 阅读与写作 | 多标签阅读、文本检索、高亮、手写批注、笔记和阅读进度。导出 GB/T 7714、APA、BibTeX 等格式的引用 |
+| 阅读与写作 | 多标签阅读、文本检索、高亮、手写批注、笔记和阅读进度。改善双栏 PDF 的选区、标注和复制。导出 GB/T 7714、APA、BibTeX 等格式的引用 |
 | 跟踪新文章 | 添加 RSS 或 Atom 订阅。默认启动时刷新，之后每 60 分钟刷新一次。可自定义间隔或仅手动刷新，支持 Windows 通知和应用内提醒 |
 | 后台运行 | 默认关闭窗口后继续按设置刷新订阅。可选择登录 Windows 时自动启动，并只显示托盘图标 |
 | 调整侧栏 | 拖动或上下移动文库、分类、标签、订阅和网站五个分组，勾选要显示的分组，也可恢复默认布局 |
-| 翻译与 AI | 翻译标题、摘要和 PDF 选区。使用配置的服务提问、总结或比较多篇文献，发送前可核对材料 |
+| 翻译与 AI | 提供 22 个翻译选项、33 种语言及地区变体。可翻译标题、摘要和 PDF 选区，使用 AI 提问、总结或比较多篇文献 |
 | 备份与同步 | 导入和导出 `.citeora` 备份。Windows 设备间支持 WebDAV 和本机同步文件夹，与鸿蒙版双向同步使用 WebDAV |
+
+**PDF 选区自动翻译默认关闭。** 在本机开启后，符合条件的选中文字会自动发送给默认服务。密钥按服务分别加密保存在本机，备选服务需手动切换。详见[翻译设置](docs/使用指南.md#翻译设置)。
 
 跨平台 WebDAV 可同步文献、主 PDF、分类、标签、笔记、批注和阅读进度。附加 PDF 请用整库备份迁移。华为云空间入口用于导入，不能保证能读取鸿蒙应用的专用云目录。首次双向同步前请分别备份两端文库，详见[同步方式与限制](docs/使用指南.md#选择导入或同步方式)。
 
 ## 安装与卸载
 
-从 [GitHub Releases](https://github.com/chengrui1120/Citeora-Windows/releases/latest) 下载 Windows x64 安装包。安装 2.5.2 时，双击 `Citeora-Setup-2.5.2-x64.exe`，按向导选择目录。安装包自带运行环境，日常使用无需安装 Node.js。未签名的本地构建可能显示“未知发布者”。
+从 [GitHub Releases](https://github.com/chengrui1120/Citeora-Windows/releases/latest) 下载 Windows x64 安装包。安装 2.5.3 时，双击 `Citeora-Setup-2.5.3-x64.exe`，按向导选择目录。安装包自带运行环境，日常使用无需安装 Node.js。未签名的本地构建可能显示“未知发布者”。
 
 **从 2.5.1 升级需要手动安装一次。** 从 2.5.2 起，安装版默认在启动时及运行期间每 6 小时检查 GitHub 最新正式版。可在「设置 → 帮助与关于」关闭自动检查，或点击「检查更新」。发现新版后，点击「下载更新」，待校验通过再确认退出，按安装向导完成升级。应用不会静默安装。
 
@@ -83,7 +85,7 @@ npm run dist -- --publish never
 
 | 输出 | 用法 |
 | --- | --- |
-| `release/Citeora-Setup-2.5.2-x64.exe` | 可分发的 NSIS 安装程序，文件名随版本号变化 |
+| `release/Citeora-Setup-2.5.3-x64.exe` | 可分发的 NSIS 安装程序，文件名随版本号变化 |
 | `release/win-unpacked/Citeora.exe` | 直接启动解包版，运行时须保留整个 `win-unpacked` 目录 |
 | `release/*.exe.blockmap` | 构建工具生成的分块信息，手动安装时只需 EXE |
 
@@ -107,6 +109,8 @@ npm run smoke
 | `npm run test:tray` | 系统托盘、窗口隐藏和恢复、模拟登录启动及完全退出，不修改系统启动项 |
 | `npm run test:updates` | 检查新版、下载更新和安装确认流程 |
 | `npm run test:services` | 翻译、AI、本地副本及 Windows 文库同步 |
+| `npm run test:translation` | 翻译选项、分服务保存密钥、本机模拟翻译、手动切换备选和 PDF 自动翻译设置 |
+| `npm run test:selection` | 双栏 PDF 正反向选区、跨栏、缩放、批注保存与重新打开 |
 | `npm run test:reader-sync` | 阅读进度和批注合并 |
 | `npm run test:dav` | 本机 WebDAV 服务上的跨平台自动同步和冲突处理 |
 | `npm run test:huawei` | 模拟华为授权、云端文件预览和只读导入 |

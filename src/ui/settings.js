@@ -1,5 +1,5 @@
 import {$,esc,icon,btn,call,modal,select,detailsBox,report,icons} from './common.js'
-import {languages} from './translate.js'
+import {languages,providerName} from './translate.js'
 import {styles} from './dialogs.js'
 import {repositoryLink} from './guide.js'
 import {sidebarControls,bindSidebar} from './sidebar.js'
@@ -50,7 +50,7 @@ export async function settings({save,action,doImport},index=0){
     choose('readerZoom','页面缩放',{last:'上次缩放比例',width:'适合宽度',page:'整页显示'},'last')+
     choose('readerLayout','页面布局',{last:'上次使用的布局',continuous:'连续滚动',spread:'双页'},'last')+
     '<div class="information"><h3>阅读与批注</h3><p>下次打开 PDF 时生效。页码与批注自动保存在文献库中，原始 PDF 保持不变。</p><p>选择文字可翻译、高亮、加下划线或删除线。Ctrl+F 查找，Ctrl+Z 撤销。</p></div>',
-    row('translation-settings','languages','翻译设置',({google:'Google 翻译',mymemory:'MyMemory',openai:'OpenAI',deepl:'DeepL',libre:'LibreTranslate'})[tr.provider]+' · '+(languages[tr.source]||'自动检测')+' → '+(languages[tr.target]||'简体中文'))+
+    row('translation-settings','languages','翻译设置',providerName(tr.provider,false)+' · '+(languages[tr.source]||'自动检测')+' → '+(languages[tr.target]||'简体中文'))+
     row('translate-input','text','翻译文本','粘贴原文，核对后发送')+
     '<p class="hint">文献详情支持标题和摘要翻译。阅读 PDF 时可使用选区菜单，浏览网页时可使用工具栏中的翻译按钮。</p>',
     row('ai-settings','settings-2','AI 服务设置',ai.model||'选择模型，填写服务地址和密钥')+
