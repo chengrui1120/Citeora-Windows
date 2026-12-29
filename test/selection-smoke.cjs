@@ -1,6 +1,6 @@
 'use strict'
-// Real PDF.js text layers. Both pages look alike, but the content streams
-// alternate columns by row on page one and group each column on page two.
+// Real PDF.js text layers. Alternate columns by row on page one, group
+// each column on page two and interleave prose and graphics on page three.
 const { _electron }=require('playwright-core')
 const { Library }=require('../src/core/library.cjs')
 const assert=require('node:assert/strict')
@@ -14,7 +14,8 @@ function documentBytes(){
   const left=[],right=[]
   for(let i=1;i<=9;i++){
     left.push(row(43,738-17*i,'Left '+i+' sample for the first column'))
-    right.push(row(305,738-17*i,'Right '+i+' text in the second column'))
+    const text=i===7?'Estimates of the parame-':i===8?'ter remain stable.':'Right '+i+' text in the second column'
+    right.push(row(i===6?317:305,738-17*i,text))
   }
   const header=row(45,773,'Article title spanning both columns on this page of the journal')
   const streams=[left.map((v,i)=>v+right[i]).join(''),left.concat(right).join('')].map(s=>header+s)
@@ -29,11 +30,19 @@ function documentBytes(){
     symbols(43,534,5)+row(96,534,'middle section')+symbols(201,534,9)+
     row(43,516,'Short.')+row(55,498,'Final sentence')+
     [552,534,516,498].map(y=>row(305,y,'Adjacent column must stay clear')).join('')
+  // Only the right-aligned numbers are selectable PDF text. The blank
+  // space and the three-line derivation itself have no native caret.
+  streams.push(Array.from({length:16},(_,i)=>row(43,790-16*i,'Left column must never be selected')).join('')+
+    row(305,790,'Upper paragraph must stay clear')+row(305,774,'Another line above the selection')+
+    row(305,742,'Right start of the display')+row(305,726,'can be written as')+
+    symbols(320,700,19)+symbols(350,684,14)+symbols(360,668,12)+row(521,668,'(20)')+
+    row(305,646,'where')+symbols(330,614,17)+row(521,614,'(21)')+
+    row(305,584,'Right final line of text')+row(305,566,'Below the selected paragraph'))
   const objects=[
     '<< /Type /Catalog /Pages 2 0 R >>',
-    '<< /Type /Pages /Count 2 /Kids [4 0 R 5 0 R] >>',
+    '<< /Type /Pages /Count 3 /Kids [4 0 R 5 0 R 6 0 R] >>',
     '<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>',
-    ...[6,7].map(i=>'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 840] /Resources << /Font << /F 3 0 R >> >> /Contents '+i+' 0 R >>'),
+    ...[7,8,9].map(i=>'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 840] /Resources << /Font << /F 3 0 R >> >> /Contents '+i+' 0 R >>'),
     ...streams.map(s=>'<< /Length '+s.length+' >>\nstream\n'+s+'endstream')
   ]
   let data='%PDF-1.4\n',table='xref\n0 '+(objects.length+1)+'\n0000000000 65535 f \n'
@@ -120,6 +129,132 @@ async function checkGesture(){
   await p.locator('#modal').waitFor({state:'hidden'})
   await frame.evaluate(()=>window.getSelection().removeAllRanges())
 }
+async function checkMarginDrags(){
+  const box=await p.locator('#readers iframe').boundingBox()
+  const points=await frame.evaluate(()=>{
+    const shell=document.querySelector('.page-shell'),s=shell.getBoundingClientRect()
+    const viewport=shell._citeoraTextModel.viewport
+    // Two points inside the left page margin, then the gutter just to
+    // the left of the right column and the indent before its next line.
+    return [[24,690],[24,673],[302,656],[311,639]].map(pair=>{
+      const [x,y]=viewport.convertToViewportPoint(...pair)
+      return [s.left+x,s.top+y]
+    })
+  })
+  const move=i=>p.mouse.move(box.x+points[i][0],box.y+points[i][1],{steps:6})
+  async function drag(from,to,expected){
+    await move(from)
+    await p.mouse.down()
+    try{await move(to)}finally{await p.mouse.up()}
+    await checkMenu()
+    const chosen=await frame.evaluate(()=>JSON.parse(window.captureCurrentSelection()))
+    assert.equal(chosen.text,expected,'include both endpoint lines when dragging in a margin')
+    assert.equal(chosen.rects.length,2)
+    const rects=chosen.position.rects
+    assert.ok(rects.every(r=>from<2?r[2]<296:r[0]>=304),'stay in the starting column')
+    await p.mouse.click(box.x+points[0][0],box.y+points[0][1])
+    await frame.locator('#selection-actions').waitFor({state:'hidden'})
+    await frame.waitForFunction(()=>getSelection().isCollapsed&&!document.querySelector('.selection-preview'))
+    return rects
+  }
+  const left='Left 3 sample for the first column\nLeft 4 sample for the first column'
+  const down=await drag(0,1,left)
+  assert.deepEqual(await drag(1,0,left),down)
+  await drag(2,3,'Right 5 text in the second column\nRight 6 text in the second column')
+}
+async function checkClipboard(){
+  const chosen=await select(1,'Right 6',0,'ter remain stable.',17)
+  const raw='Right 6 text in the second column\nEstimates of the parame-\nter remain stable'
+  assert.equal(chosen.text,raw)
+  assert.equal(chosen.translation,raw)
+  await checkMenu()
+  const result=await frame.evaluate(()=>{
+    // Quarantine the request from the desktop bridge and consume it in
+    // this same JS turn. The Ctrl+C handler gets only a local DataTransfer.
+    const bridge=window.CiteoraAnnotations
+    try{
+      window.CiteoraAnnotations=null
+      document.querySelector('#selection-actions [data-action="copy"]').click()
+      const toolbar=window.copyRequest
+      const data=new DataTransfer()
+      const event=new ClipboardEvent('copy',{bubbles:true,cancelable:true,clipboardData:data})
+      document.dispatchEvent(event)
+      return {toolbar,keyboard:data.getData('text/plain'),handled:event.defaultPrevented,
+        chinese:window.CiteoraPdfSelection.clipboardText('采样频率\n与信号模型。'),
+        original:JSON.parse(window.captureCurrentSelection()).text}
+    }finally{
+      window.copyRequest=''
+      window.CiteoraAnnotations=bridge
+      window.getSelection().removeAllRanges()
+    }
+  })
+  const expected='Right 6 text in the second column Estimates of the parameter remain stable'
+  assert.deepEqual(result,{toolbar:expected,keyboard:expected,handled:true,chinese:'采样频率与信号模型。',original:raw})
+}
+async function checkDisplayEquations(){
+  await frame.evaluate(async()=>{window.setZoom(1.25);await window.renderPage(3)})
+  const box=await p.locator('#readers iframe').boundingBox()
+  const points=await frame.evaluate(()=>{
+    const shell=document.querySelector('.page-shell[data-page="3"]'),s=shell.getBoundingClientRect()
+    const viewport=shell._citeoraTextModel.viewport
+    // Cross the whitespace above (20), a graphic, the space beside a
+    // short line, another equation and finally the following paragraph.
+    return [[349,745],[405,729],[410,715],[410,703],[410,687],[410,671],[410,649],
+      [410,633],[410,617],[410,601],[385,587]].map(pair=>{
+      const [x,y]=viewport.convertToViewportPoint(...pair)
+      return [s.left+x,s.top+y]
+    })
+  })
+  const clear=async()=>{
+    await frame.evaluate(()=>window.getSelection().removeAllRanges())
+    await frame.locator('#selection-actions').waitFor({state:'hidden'})
+  }
+  async function drag([start,...steps]){
+    await clear()
+    await p.mouse.move(box.x+start[0],box.y+start[1])
+    await p.mouse.down()
+    try{
+      for(const [x,y] of steps){
+        await p.mouse.move(box.x+x,box.y+y,{steps:3})
+        const boxes=await frame.evaluate(async()=>{
+          await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))
+          const shell=document.querySelector('.page-shell[data-page="3"]'),s=shell.getBoundingClientRect()
+          const viewport=shell._citeoraTextModel.viewport
+          return Array.from(document.querySelectorAll('.selection-preview'),el=>{
+            const r=el.getBoundingClientRect()
+            return viewport.convertToPdfPoint(r.left-s.left,r.top-s.top)
+          })
+        })
+        assert.ok(boxes.length&&boxes.every(([left,top])=>left>=304&&top<=754&&top>=580),
+          'drag preview left the selected paragraph or jumped to the other column at '+[x,y])
+      }
+    }finally{await p.mouse.up()}
+    await checkMenu()
+    return frame.evaluate(()=>JSON.parse(window.captureCurrentSelection()))
+  }
+  const down=await drag(points),up=await drag(points.slice().reverse())
+  assert.equal(down.text,'start of the display\ncan be written as\n(20)\nwhere\n(21)\nRight final')
+  assert.equal(up.text,down.text)
+  assert.deepEqual(up.position,down.position)
+  const contains=(r,x,y)=>r[0]<=x&&x<=r[2]&&r[1]<=y&&y<=r[3]
+  const onEquation=await drag(points.slice(0,4))
+  assert.ok(onEquation.text.includes('(20)')&&!onEquation.text.includes('where'))
+  assert.ok(onEquation.position.rects.some(r=>contains(r,410,703)),'release on the first line of the graphic')
+  await clear()
+  const capture=await select(3,'Right start',6,'Right final',11)
+  assert.equal(capture.text,down.text)
+  assert.equal(capture.translation,down.text)
+  assert.deepEqual(capture.rects,down.position.rects)
+  const graphics=capture.rects.filter((_,i)=>down.ranges[0].rects[i].equation)
+  for(const y of [703,687,671,617]){
+    assert.ok(graphics.some(r=>contains(r,410,y)&&r[2]<519),'missing display line or merged with its number')
+  }
+  assert.ok(capture.rects.every(r=>r[0]>=304&&!contains(r,410,715)),'preserve the gutter and blank lines')
+  await checkMenu()
+  await frame.locator('#selection-actions [data-action="textHighlight"]').click()
+  await frame.waitForFunction(()=>JSON.parse(window.exportAnnotations()).length===4)
+  return capture
+}
 async function checkAuto(){
   await app.evaluate(()=>{
     globalThis.testRequests=[]
@@ -156,6 +291,8 @@ async function run(){
   assert.equal((await p.evaluate(()=>window.citeora.call('info'))).root,root)
   await open()
   await checkGesture()
+  await checkMarginDrags()
+  await checkClipboard()
   const first=await select(1,'Left 1',7,'Left 3',13)
   await checkMenu()
   assert.ok(Math.abs(first.rects[0][2] - 287.8) < 0.6,'selected line should reach the last printed glyph')
@@ -186,12 +323,16 @@ async function run(){
   const col=await select(2,'Right 2',2,'Right 4',9)
   assert.ok(col.rects.length===3&&col.rects.every(r=>r[0]>=304)&&!col.text.includes('Left'))
   await frame.evaluate(()=>window.createAnnotationFromSelection('#ff6600','strikeout'))
+  const display=await checkDisplayEquations()
+  await frame.evaluate(()=>window.renderPage(1))
   await p.locator('[data-command=close]').click()
   await p.locator('#library:visible').waitFor()
   const saved=await p.evaluate(()=>window.citeora.call('reader',1))
-  assert.deepEqual(saved.annotations.map(a=>a.type),['textHighlight','underline','strikeout'])
+  assert.deepEqual(saved.annotations.map(a=>a.type),['textHighlight','underline','strikeout','textHighlight'])
   assert.deepEqual(saved.annotations[0].position.rects,first.rects)
   assert.equal(saved.annotations[1].text,reverse.text)
+  assert.equal(saved.annotations[3].text,display.text)
+  assert.deepEqual(saved.annotations[3].position,{pageIndex:2,rects:display.rects})
   await open()
   await frame.evaluate(()=>window.renderPage(1))
   await frame.waitForFunction(()=>document.querySelectorAll('.page-shell[data-page="1"] .annotation.text-highlight').length===7)
@@ -201,7 +342,7 @@ async function run(){
   assert.equal(spread.rects.length,3)
   assert.ok(spread.rects.every(r=>r[2]<296)&&!spread.text.includes('Right'))
   const cross=await frame.evaluate(()=>{
-    const [a,b]=[...document.querySelectorAll('.page-shell')].map(s=>s._citeoraTextModel.chars)
+    const [a,b]=[...document.querySelectorAll('.page-shell')].slice(0,2).map(s=>s._citeoraTextModel.chars)
     const start=a[a.length-6], end=b[7]
     window.getSelection().setBaseAndExtent(start.node,start.domStart,end.node,end.domEnd)
     return JSON.parse(window.captureCurrentSelection())
@@ -210,6 +351,6 @@ async function run(){
   assert.equal(cross.text,'column\nArticle')
   await checkAuto()
   assert.deepEqual(errors,[])
-  console.log('PASS two-column selection, inline graphics, toolbar clearance, reverse drag, explicit column crossing, zoom, saved annotations, reload, manual and automatic translation')
+  console.log('PASS two-column selection, margin drags, clipboard text, inline and display equations, drag preview, toolbar clearance, reverse drag, explicit column crossing, zoom, saved annotations, reload, manual and automatic translation')
 }
 run().catch(e=>{console.error(e);process.exitCode=1}).finally(async()=>{await app?.close()})

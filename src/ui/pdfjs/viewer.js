@@ -102,6 +102,7 @@ var _clickedAnnotation = null;
 var _clickedPdfLink = null;
 var selectionPointerActive = false;
 var selectionPointerId;
+var selectionDrag = null;
 var annotationContextMenu = document.getElementById('annotation-context-menu');
 var annotationMenuTitle = document.getElementById('annotation-menu-title');
 var annotationMenuColors = document.getElementById('annotation-menu-colors');
@@ -896,7 +897,7 @@ quickActions.addEventListener('click', function (event) {
   if (!captured || annotationTool !== 'select') return;
   if (action === 'copy') {
     suppressSelectionTranslation(true);
-    copyRequest = captured.text;
+    copyRequest = CiteoraPdfSelection.clipboardText(captured.text);
     if (window.CiteoraAnnotations) notifyReaderEvent('selection');
   } else if (action === 'translate') {
     translationCopied = translationSuppressed = false;
@@ -933,7 +934,7 @@ document.addEventListener('copy', function (event) {
   hideSelectionColorMenu();
   var captured = captureTextSelection();
   if (!captured || !captured.text || !event.clipboardData) return;
-  event.clipboardData.setData('text/plain', captured.text);
+  event.clipboardData.setData('text/plain', CiteoraPdfSelection.clipboardText(captured.text));
   event.preventDefault();
 });
 
@@ -1575,8 +1576,48 @@ function clearSelectionPreviews() {
   selectionPreviewLayers = [];
 }
 
+function moveSelectionPointer(event) {
+  var drag = selectionDrag;
+  if (!drag || !selectionPointerActive || event.pointerId !== selectionPointerId) return;
+  if (event.type === 'pointermove' && !(event.buttons & 1)) {
+    selectionPointerActive = false;
+    selectionDrag = null;
+    return;
+  }
+  drag.x = event.clientX;
+  drag.y = event.clientY;
+  if (!drag.moved && Math.hypot(drag.x - drag.startX, drag.y - drag.startY) < 3) return;
+  drag.moved = true;
+  scheduleSelectionPreview();
+}
+
+function alignDragSelection(selection) {
+  var drag = selectionDrag;
+  if (!drag || !drag.moved || !selection || pinchGesture || interaction) return;
+  var anchor = drag.anchor;
+  if (!anchor.node.isConnected || !anchor.shell._citeoraTextModel) return;
+  var target = document.elementFromPoint(clamp(drag.x, 0, innerWidth - 1), clamp(drag.y, 0, innerHeight - 1));
+  var shell = target && target.closest('.page-shell');
+  if (!shell) {
+    // In a page gap, stay on the last page the cursor actually reached.
+    shell = drag.shell;
+  }
+  var head = CiteoraPdfSelection.pointerCaret(shell, drag.x, drag.y, anchor);
+  if (!head) return;
+  drag.shell = shell;
+  var backwards = head.pageIndex < anchor.pageIndex ||
+    (head.pageIndex === anchor.pageIndex && head.index < anchor.index);
+  var end = backwards && anchor.lineEnd;
+  var node = end ? end.node : anchor.node, offset = end ? end.domEnd : anchor.offset;
+  if (selection.anchorNode === node && selection.anchorOffset === offset &&
+      selection.focusNode === head.node && selection.focusOffset === head.offset) return;
+  selection.setBaseAndExtent(node, offset, head.node, head.offset);
+  trackTranslationRange(selection);
+}
+
 function renderSelectionPreview() {
   var selection = window.getSelection();
+  alignDragSelection(selection);
   // Read geometry before changing the DOM. A drag needs only local boxes;
   // PDF coordinates and exact text are captured once on release.
   var captured = CiteoraPdfSelection.captureSelection(pagesHost, selection, selectionPointerActive);
@@ -1680,30 +1721,31 @@ function cancelSelectionFrame() {
   selectionFinishTimer = selectionPreviewFrame = 0;
 }
 
+function finishSelectionPointer(event) {
+  if (!selectionPointerActive || event.pointerId !== selectionPointerId || event.button !== 0) return;
+  moveSelectionPointer(event);
+  selectionPointerActive = false;
+  cancelSelectionFrame();
+  var tool = annotationTool;
+  // Apply the final mouse coordinates after the native mouseup has run.
+  // This also covers releases in the page margin or between two pages.
+  selectionFinishTimer = setTimeout(function () {
+    selectionFinishTimer = 0;
+    if (selectionPointerActive || tool !== annotationTool) return;
+    var captured = renderSelectionPreview();
+    selectionDrag = null;
+    if (captured && (tool === 'highlight' || tool === 'underline' || tool === 'strikeout')) {
+      pendingAnnotationMode = tool === 'highlight' ? 'textHighlight' : tool;
+      applyPendingTextHighlight();
+    }
+    if (tool === 'select' && captured) {
+      showSelectionActions(captured);
+      if (translationEnabled) notifyReaderEvent('selection');
+    }
+  }, 0);
+}
+
 function bindTextSelectionEvents(textLayer, shell) {
-  textLayer.addEventListener('pointerup', function (event) {
-    if (selectionPointerActive && event.pointerId !== selectionPointerId) return;
-    var completedSelectionGesture = selectionPointerActive && event.button === 0;
-    selectionPointerActive = false;
-    if (!completedSelectionGesture) return;
-    cancelSelectionFrame();
-    var tool = annotationTool;
-    // Wait for the browser's default pointerup selection, not another
-    // animation frame. A new pointer or document cancels this work.
-    selectionFinishTimer = setTimeout(function () {
-      selectionFinishTimer = 0;
-      if (!shell.isConnected || selectionPointerActive || tool !== annotationTool) return;
-      var captured = renderSelectionPreview();
-      if (captured && (tool === 'highlight' || tool === 'underline' || tool === 'strikeout')) {
-        pendingAnnotationMode = tool === 'highlight' ? 'textHighlight' : tool;
-        applyPendingTextHighlight();
-      }
-      if (tool === 'select' && captured) {
-        showSelectionActions(captured);
-        if (translationEnabled) notifyReaderEvent('selection');
-      }
-    }, 0);
-  });
   // Detect annotation hits at text-layer level because it sits above the annotation layer.
   textLayer.addEventListener('pointerdown', function (event) {
     var page = Number(shell.dataset.page);
@@ -1717,6 +1759,10 @@ function bindTextSelectionEvents(textLayer, shell) {
     if (event.button === 0 && event.isPrimary !== false) {
       selectionPointerId = event.pointerId;
       selectionPointerActive = true;
+      var anchor = event.pointerType === 'mouse' && !event.shiftKey && !event.ctrlKey &&
+        !event.altKey && CiteoraPdfSelection.pointerCaret(shell, event.clientX, event.clientY);
+      selectionDrag = anchor ? { shell: shell, anchor: anchor, startX: event.clientX, startY: event.clientY,
+        x: event.clientX, y: event.clientY, moved: false } : null;
       pendingTextSelection = null;
       hideSelectionColorMenu();
     }
@@ -1769,13 +1815,13 @@ function bindTextSelectionEvents(textLayer, shell) {
     }
     showSelectionActions(captureTextSelection());
   });
-  textLayer.addEventListener('pointercancel', function (event) {
-    if (event && event.pointerId !== selectionPointerId) return;
-    selectionPointerActive = false;
-    hideSelectionColorMenu();
-  });
 }
 
+document.addEventListener('mousedown', function (event) {
+  if (event.detail > 1) selectionDrag = null; // Keep native word and paragraph selection.
+}, true);
+document.addEventListener('pointermove', moveSelectionPointer, true);
+document.addEventListener('pointerup', finishSelectionPointer);
 document.addEventListener('selectionchange', scheduleSelectionPreview);
 document.addEventListener('contextmenu', function () {
   suppressSelectionTranslation(false);
@@ -1820,16 +1866,11 @@ document.addEventListener('pointercancel', function (event) {
   if (pendingAnnotationPointer(event)) clearAnnotationSelection();
   if (selectionPointerActive && (!event || selectionPointerId === event.pointerId)) {
     selectionPointerActive = false;
+    selectionDrag = null;
     suppressSelectionTranslation(false);
     hideSelectionColorMenu();
   }
 }, true);
-document.addEventListener('pointerup', function (event) {
-  if (selectionPointerActive && (!event || selectionPointerId === event.pointerId)) {
-    selectionPointerActive = false;
-    scheduleSelectionPreview();
-  }
-});
 
 function normalizedPoint(layer, event) {
   var rect = layer.getBoundingClientRect();
@@ -2344,7 +2385,8 @@ function schedulePageCleanup() {
 function releaseDistantPages(epoch) {
   if (!documentHandle || epoch !== renderEpoch) return;
   mountedPages.forEach(function (shell) {
-    if (shell._citeoraRenderPromise || !distantPage(shell)) return;
+    if (shell._citeoraRenderPromise || (selectionDrag && selectionDrag.anchor.shell === shell) ||
+        !distantPage(shell)) return;
     var annotationLayer = shell.querySelector('.annotation-layer');
     if (annotationLayer && annotationLayer.querySelector('[contenteditable="true"]')) return;
     if (annotationLayer) annotationLayer.innerHTML = '';
@@ -2455,6 +2497,7 @@ async function paintDocument() {
   clearSelectionPreviews();
   fingerPan = activeInkPen = penEraser = interaction = null;
   selectionPointerActive = false;
+  selectionDrag = null;
   pendingTextSelection = null;
   closeNoteEditor(true);
   hideSelectionColorMenu();
@@ -2544,6 +2587,7 @@ function releasePdfResources(clearAnnotations) {
   copyRequest = '';
   translateRequest = '';
   selectionPointerActive = false;
+  selectionDrag = null;
   fingerPan = activeInkPen = penEraser = null;
   window.__toolExited = false;
   if (clearAnnotations) annotationTool = 'select';
@@ -2824,6 +2868,7 @@ window.setViewMode = async function (mode) {
 };
 
 window.setAnnotationTool = function (tool, color, text) {
+  selectionDrag = null;
   window.__toolExited = false;
   hideSelectionColorMenu();
   cancelAnnotationInteractionForPinch();
@@ -3216,6 +3261,10 @@ viewportHost.addEventListener('touchend', finishPinch, { passive: false, capture
 viewportHost.addEventListener('touchcancel', finishPinch, { passive: false, capture: true });
 
 viewportHost.addEventListener('scroll', function () {
+  if (selectionPointerActive && selectionDrag) {
+    selectionDrag.moved = true;
+    scheduleSelectionPreview();
+  }
   if (translationScroll && translationScroll.menu && !quickActions.hidden &&
       viewportHost.scrollTop === translationScroll.expectedTop && translationScroll.id === translationId) {
     translationScroll.menu = false;
@@ -3562,7 +3611,14 @@ window.addEventListener('resize', function () {
     }
   }, 160);
 });
-window.addEventListener('blur', hideSelectionColorMenu);
+window.addEventListener('blur', function () {
+  if (selectionPointerActive) {
+    selectionPointerActive = false;
+    selectionDrag = null;
+    cancelSelectionFrame();
+  }
+  hideSelectionColorMenu();
+});
 
 // Delegated click handler for PDF built-in link annotations
 pagesHost.addEventListener('click', function (event) {

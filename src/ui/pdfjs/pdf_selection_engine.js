@@ -19,6 +19,34 @@
     return point !== undefined && point > 0xFFFF ? 2 : 1;
   }
 
+  // Flatten page and line breaks only on the way to the clipboard. Keep
+  // the underlying quote, annotation coordinates and search offsets intact.
+  function clipboardText(text) {
+    var rows = String(text || '').split(/[\r\n\f\v\u0085\u2028\u2029]+/)
+      .map(function (s) { return s.trim(); }).filter(Boolean);
+    var cjk = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}，。！？；：、（）【】《》「」]/u;
+    var result = '';
+    rows.forEach(function (row, index) {
+      var previous = rows[index - 1];
+      if (previous) {
+        var last = Array.from(previous.slice(-2)).pop(), first = String.fromCodePoint(row.codePointAt(0));
+        if (/[-\u2010\u2011\u00ad]/.test(last) && /[\p{L}\p{N}]$/u.test(previous.slice(0, -1)) &&
+            /[\p{L}\p{N}]/u.test(first)) {
+          // Hard hyphens can also be part of a compound. Preserve acronyms,
+          // numeric ranges, nonbreaking hyphens and common compound prefixes.
+          if (last === '\u00ad' || (last !== '\u2011' && /[a-z]{2}[-\u2010]$/.test(previous) &&
+              /[a-z]/.test(first) && !/\b(?:one|two|three|multi|non|well|real|time|high|low|short|long|upper|lower|first|second|third|cross|self|state|signal|data|model|single|double)[-\u2010]$/i.test(previous))) {
+            result = result.slice(0, -1);
+          }
+        } else if (!cjk.test(last) && !cjk.test(first) && !/[([{“‘]/.test(last) && !/[,.;:!?)\]}”’]/.test(first)) {
+          result += ' ';
+        }
+      }
+      result += row;
+    });
+    return result.replace(/\u00ad/g, '');
+  }
+
   function normalizeText(text) {
     var source = String(text || '')
       .replace(/-(?:\r\n?|\n)\s*/g, '')
@@ -228,6 +256,99 @@
     }
   }
 
+  // A display equation can consist entirely of masks, with only its
+  // right-aligned number in the text layer. Scan the space between the
+  // neighbouring lines in *this column*, excluding the number itself.
+  function equationBands(ink, left, right, top, bottom, em, number) {
+    var x0 = Math.max(0, Math.ceil(left * ink.sx));
+    var x1 = Math.min(ink.width, Math.floor(right * ink.sx));
+    var y0 = Math.max(0, Math.ceil(top * ink.sy));
+    var y1 = Math.min(ink.height, Math.floor(bottom * ink.sy));
+    var w = em * ink.sx, h = em * ink.sy;
+    if (h < 5 || x1 - x0 < 5 * w || y1 - y0 < h * 0.5) return;
+    ink.remaining -= (x1 - x0) * (y1 - y0);
+    if (ink.remaining < 0) return;
+    var paper = [];
+    for (var i = 0; i < 15; i++) {
+      var sample = x0 + Math.floor((x1 - x0) * i / 15);
+      paper.push(ink.data[(y0 * ink.width + sample) * 4 + 1]);
+    }
+    var background = median(paper), bands = [], band;
+    for (var y = y0; y < y1; y++) {
+      var stop = x1, start = x1, end = x0, count = 0;
+      if (number && Math.abs(y / ink.sy - number.centerY) < em * 0.66) {
+        stop = Math.min(x1, Math.floor((number.runs[0].left - em * 0.12) * ink.sx));
+      }
+      for (var x = x0; x < stop; x++) {
+        if (Math.abs(ink.data[(y * ink.width + x) * 4 + 1] - background) < 40) continue;
+        start = Math.min(start, x);
+        end = x + 1;
+        count++;
+      }
+      if (count < 2) continue;
+      if (!band || y - band.bottom > h * 0.16) {
+        band = { left: start, right: end, top: y, count: 0 };
+        bands.push(band);
+      }
+      band.left = Math.min(band.left, start);
+      band.right = Math.max(band.right, end);
+      band.bottom = y + 1;
+      band.count += count;
+    }
+    // Reject rules, solid images and large figures. Preserve separate
+    // boxes for aligned derivations instead of painting the entire gap.
+    var result = [], body = false;
+    for (var b = 0; b < bands.length; b++) {
+      var part = bands[b], bw = part.right - part.left, bh = part.bottom - part.top;
+      if (bw < 0.2 * w || bh < 0.18 * h) continue;
+      if (bh > 2.35 * h) return;
+      if (part.count > bw * bh * 0.6) {
+        if (bw < w && bh < h * 0.5) continue; // Tiny script at low zoom.
+        return;
+      }
+      if (bw >= 2 * w && bh >= 0.42 * h) body = true;
+      result.push({ left: part.left / ink.sx, right: part.right / ink.sx,
+        top: part.top / ink.sy, bottom: part.bottom / ink.sy, equation: true });
+    }
+    if (!body || result.length > 8) return;
+    if (!number) {
+      // Without a number, require one isolated, centred mathematical line.
+      if (result.length !== 1 || result[0].left < left + em || result[0].right > right - em ||
+          Math.abs(result[0].left + result[0].right - left - right) > (right - left) * 0.2) return;
+    }
+    return result;
+  }
+
+  function detectDisplayEquations(ink, rows, width) {
+    if (!ink || ink.remaining <= 0) return;
+    function numbered(row) {
+      if (!row || row.runs.length !== 1 || row.runs[0].count > 15) return false;
+      var left = row.columnLeft || 0, right = row.columnRight || width;
+      return row.runs[0].left > left + (right - left) * 0.67 &&
+        /^[（(]\d+(?:[.-]\d+)*[a-z]?[)）]$/i.test(row.runs[0].chars.map(function (ch) {
+          return ch.c;
+        }).join('').replace(/\s/g, ''));
+    }
+    rows.forEach(function (row, i) {
+      var prev = rows[i - 1], next = rows[i + 1], em = row.typicalHeight;
+      var left = row.columnLeft || 0, right = row.columnRight || width;
+      if (prev && (prev.right <= left || prev.left >= right || prev.centerY >= row.centerY)) prev = null;
+      if (next && (next.right <= left || next.left >= right || next.centerY <= row.centerY)) next = null;
+      if (numbered(row)) {
+        var top = prev ? prev.bottom + em * 0.08 : row.top - em;
+        var bottom = next ? next.top - em * 0.08 : row.bottom + em;
+        if (numbered(prev)) top = (prev.centerY + row.centerY) / 2;
+        if (numbered(next)) bottom = (row.centerY + next.centerY) / 2;
+        if (bottom - top > 9 * em) return;
+        row.equationRects = equationBands(ink, left, right, top, bottom, em, row);
+        if (row.equationRects) row.left = row.runs[0].left;
+      } else if (prev && !numbered(prev) && row.top - prev.bottom >= 2 * em &&
+                 row.top - prev.bottom <= 4.5 * em && row.left < left + 0.33 * (right - left)) {
+        row.beforeRects = equationBands(ink, left, right, prev.bottom + em * 0.15, row.top - em * 0.15, em);
+      }
+    });
+  }
+
   // PDF text runs on one baseline can differ by a fraction of a pixel at
   // some zoom levels. Bucket by baseline first, then sort within the row.
   // Each run keeps its original DOM offsets, even when painted out of order.
@@ -267,6 +388,7 @@
     rows.sort(function (a, b) { return a.slot - b.slot; });
     rows.forEach(function (row, id) { row.id = id; });
     rows = columnOrder(rows, viewport.width) || rows;
+    detectDisplayEquations(ink, rows, viewport.width);
     rows.forEach(function (row, id) {
       findLowerLimits(ink, row, rows[id + 1]);
       row.runs.forEach(function (run) { run.visualId = id; });
@@ -302,6 +424,24 @@
         var second = band.filter(function (line) { return line.left >= cut; });
         if (first.length >= 2 && second.length >= 2 &&
             first[0].top < second[second.length - 1].bottom && second[0].top < first[first.length - 1].bottom) {
+          // Preserve the column bounds even if the PDF already uses column
+          // order. A paragraph gap or an equation has no DOM caret of its own.
+          var columns = [first, second].map(function (column) {
+            var x0 = width, x1 = 0;
+            column.forEach(function (line) {
+              x0 = Math.min(x0, line.left);
+              x1 = Math.max(x1, line.right);
+            });
+            return { left: x0, right: x1 };
+          });
+          [first, second].forEach(function (column, side) {
+            column.forEach(function (line) {
+              line.columnLeft = columns[side].left;
+              line.columnRight = columns[side].right;
+              line.columns = columns;
+              line.rightColumn = side === 1;
+            });
+          });
           // Replace only slots in this band, keeping full-width headings,
           // search offsets and synced annotation anchors in their original order.
           var slots = band.map(function (line) { return line.id; }).sort(function (a,b) { return a-b; });
@@ -442,6 +582,70 @@
     return model;
   }
 
+  // In a blank area Chromium can give the entire absolutely-positioned
+  // text layer as the focus node. Its child offset follows the PDF painting
+  // order, not the column under the mouse. Snap to a physical line first.
+  function pointerCaret(shell, clientX, clientY, anchor) {
+    var model = shell && shell._citeoraTextModel;
+    if (!model || !model.rows.length) return null;
+    var bounds = shell.getBoundingClientRect();
+    var x = clientX - bounds.left, y = clientY - bounds.top;
+    var best = Infinity, index = -1;
+    model.rows.forEach(function (row, i) {
+      if (row.columns) {
+        var cols = row.columns;
+        var right = x >= (cols[0].right + cols[1].left) / 2;
+        // Hold the original column in the gutter, but allow an intentional
+        // cross-column drag as soon as the pointer enters the other column.
+        if (anchor && anchor.shell === shell && anchor.side !== undefined &&
+            (x < cols[0].left || x > cols[1].right || (x > cols[0].right && x < cols[1].left))) {
+          right = anchor.side;
+        }
+        if (row.rightColumn !== right) return;
+      }
+      var top = row.top, bottom = row.bottom;
+      if (row.equationRects) {
+        top = Math.min(top, row.equationRects[0].top);
+        bottom = Math.max(bottom, row.equationRects[row.equationRects.length - 1].bottom);
+      }
+      var dy = Math.max(0, top - y, y - bottom);
+      var dx = Math.max(0, row.left - x, x - row.right);
+      var distance = dy + Math.min(dx, row.typicalHeight) * 0.12;
+      if (distance < best) { best = distance; index = i; }
+    });
+    if (index < 0) return null;
+    var row = model.rows[index], first, last, node, offset;
+    best = Infinity;
+    row.runs.forEach(function (run) {
+      run.chars.forEach(function (ch) {
+        if (!isVisibleCharacter(ch)) return;
+        if (!first) first = ch;
+        last = ch;
+        var box = ch.rawRect;
+        var left = Math.abs(x - box.left), right = Math.abs(x - box.right);
+        if (Math.min(left, right) >= best) return;
+        best = Math.min(left, right);
+        node = ch.node;
+        var rtl = node.parentElement.dir === 'rtl';
+        offset = (left < right) !== rtl ? ch.domStart : ch.domEnd;
+      });
+    });
+    if (!first) return null;
+    // A displayed image is atomic. Its number is the stable text anchor.
+    // For inter-paragraph whitespace, stop at the actual line boundary.
+    var equation = row.equationRects && x < row.runs[0].left;
+    var margin = x < row.left && y >= row.top && y <= row.bottom;
+    if (equation || margin || y < row.top || y > row.bottom) {
+      var atEnd = equation || margin ? anchor && (model.pageIndex > anchor.pageIndex ||
+        (model.pageIndex === anchor.pageIndex && (index > anchor.index ||
+          (index === anchor.index && (equation || anchor.lineEnd))))) : y > row.bottom;
+      node = atEnd ? last.node : first.node;
+      offset = atEnd ? last.domEnd : first.domStart;
+    }
+    return { shell: shell, pageIndex: model.pageIndex, side: row.rightColumn, index: index,
+      node: node, offset: offset, lineEnd: equation || margin ? last : null };
+  }
+
   function firstMappedTextNode(node, model) {
     if (!node) return null;
     if (node.nodeType === Node.TEXT_NODE && model.nodeMaps.has(node)) return node;
@@ -551,6 +755,9 @@
     var rects = [];
     lines.forEach(function (rect, i) {
       var row = model.rows[rect.lineId];
+      if (i > 0 && row.beforeRects) rects.push.apply(rects, row.beforeRects);
+      if (row.equationRects && rect.left <= row.runs[0].left + 0.5 &&
+          rect.right >= row.runs[0].right - 0.5) rects.push.apply(rects, row.equationRects);
       if (i > 0) rect.left = Math.min(rect.left, row.left);
       if (i + 1 < lines.length) rect.right = Math.max(rect.right, row.right);
       rects.push(rect);
@@ -743,6 +950,8 @@
   }
 
   global.CiteoraPdfSelection = {
+    clipboardText: clipboardText,
+    pointerCaret: pointerCaret,
     buildPageModel: buildPageModel,
     captureSelection: captureSelection,
     normalizeText: normalizeText,
